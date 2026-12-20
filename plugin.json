@@ -1,0 +1,30 @@
+{
+  "pluginmetadataversion": 2,
+  "name": "RPC Interface Inventory",
+  "type": [
+    "helper"
+  ],
+  "api": [
+    "python3"
+  ],
+  "description": "List RPC server interfaces in PE files",
+  "longdescription": "Enumerates the RPC server interfaces embedded in a Windows PE file by scanning for the NDR transfer-syntax GUIDs and walking the RPC_SERVER_INTERFACE structures they anchor, entirely offline from the file bytes (no symbols, no execution).\n\n## Features\n\n- Finds every RPC_SERVER_INTERFACE by locating the NDR32 transfer-syntax GUID and validating the structure Length for the file's pointer width; multi-arch (x86, x64, ARM64).\n- Records per interface: UUID and version, transfer syntaxes, Flags, dispatch-table RVA, opnum count, per-opnum handler RVAs, the MIDL_SERVER_INFO pointer, and the ProcFormatString and TypeFormatString RVAs.\n- Reports NDR64 presence, writes a JSON inventory, and optionally names and comments each interface structure in the view.\n- Pure standard-library core with bounds-checked reads and hard caps, so it can be fanned out over a whole System32 directory as an enumerate-before-audit first pass.\n\n## Usage\n\nUse the commands in `Plugins > RPC Interface Inventory`: Inventory Interfaces, Show Report (No Changes) and Export Inventory (JSON).... Settings are under `Settings > RPC Interface Inventory`.",
+  "license": {
+    "name": "MIT",
+    "text": "MIT License\n\nCopyright (c) 2026 Kazuma Matsumoto\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
+  },
+  "platforms": [
+    "Darwin",
+    "Linux",
+    "Windows"
+  ],
+  "installinstructions": {
+    "Darwin": "Install via the Extension Manager (Plugins > Manage Extensions).",
+    "Linux": "Install via the Extension Manager (Plugins > Manage Extensions).",
+    "Windows": "Install via the Extension Manager (Plugins > Manage Extensions)."
+  },
+  "dependencies": {},
+  "version": "1.0.0",
+  "author": "Kazuma Matsumoto",
+  "minimumbinaryninjaversion": 10601
+}

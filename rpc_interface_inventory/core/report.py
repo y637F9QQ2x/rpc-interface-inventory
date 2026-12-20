@@ -1,0 +1,186 @@
+"""Turning the recovered interfaces into the JSON inventory and the Markdown / plain-text reports.
+
+The JSON inventory is the orchestrator-facing output: a module header (format,
+architecture, pointer size, image base, NDR64 presence, warnings) and an
+``interfaces`` array of one record per ``RPC_SERVER_INTERFACE``.  Any count a
+cap clamped is reported with an ``_at_least`` flag and the human reports say
+"at least N", so a capped run is never silently short.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from .interface import InterfaceRecord
+from .ndr_scan import NDR32_GUID, NDR64_GUID, NdrScan
+from .pe import PeImage
+
+__all__ = [
+    "FORMAT", "METADATA_FORMAT", "METADATA_VERSION", "TOOL", "build_inventory", "markdown_report",
+    "metadata_summary", "plaintext_report", "record_to_dict",
+]
+
+TOOL = "rpc-interface-inventory"
+#: Version of the JSON inventory shape (bump when the record fields change).
+FORMAT = 1
+#: What the summary stored in a Binary Ninja view's metadata says it is, and its version.
+METADATA_FORMAT = "rpc-interface-inventory-state"
+METADATA_VERSION = 1
+#: Longest section name shown in a record (names come from the file and are escaped before display).
+MAX_SHOWN = 64
+
+
+def _hex(value: Optional[int]) -> Optional[str]:
+    return None if value is None else f"{value:#x}"
+
+
+def _safe_name(text: str, limit: int = MAX_SHOWN) -> str:
+    """A section name from the file as one short printable token (control bytes escaped)."""
+    out = []
+    for char in text[:limit]:
+        out.append(char if 0x20 <= ord(char) < 0x7F else f"\\x{ord(char):02x}")
+    rendered = "".join(out)
+    return rendered if len(text) <= limit else rendered + "..."
+
+
+def record_to_dict(record: InterfaceRecord) -> Dict[str, Any]:
+    """One interface record as a JSON-compatible dictionary (RVAs as hex strings; handler list as hex strings)."""
+    handlers = [_hex(rva) for rva in record.handler_rvas]
+    entry: Dict[str, Any] = {
+        "file_offset": _hex(record.file_offset),
+        "rva": _hex(record.rva),
+        "length": record.length,
+        "section": _safe_name(record.section),
+        "interface_uuid": record.interface_uuid,
+        "interface_version": record.interface_version,
+        "transfer_syntax_uuid": record.transfer_syntax_uuid,
+        "transfer_syntax_version": record.transfer_syntax_version,
+        "flags": _hex(record.flags),
+        "dispatch_table_rva": _hex(record.dispatch_table_rva),
+        "opnum_count": record.opnum_count,
+        "opnum_count_at_least": record.opnum_count_truncated,
+        "interpreter_info_rva": _hex(record.interpreter_info_rva),
+        "server_info_dispatch_rva": _hex(record.server_info_dispatch_rva),
+        "proc_format_string_rva": _hex(record.proc_format_string_rva),
+        "type_format_string_rva": _hex(record.type_format_string_rva),
+        "handler_rvas": handlers,
+        "handler_rvas_at_least": record.handlers_truncated,
+        "notes": list(record.notes),
+    }
+    return entry
+
+
+def build_inventory(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecord],
+                    warnings: Sequence[str]) -> Dict[str, Any]:
+    """The full JSON inventory for one PE file: module header plus the ``interfaces`` array."""
+    return {
+        "tool": TOOL,
+        "format": FORMAT,
+        "arch": pe.arch,
+        "pointer_size": pe.pointer_size,
+        "image_base": _hex(pe.image_base),
+        "ndr32_guid": NDR32_GUID,
+        "ndr64_guid": NDR64_GUID,
+        "ndr64_present": ndr.ndr64_present,
+        "ndr32_occurrences": len(ndr.ndr32_offsets),
+        "ndr32_occurrences_at_least": ndr.ndr32_truncated,
+        "ndr64_occurrences": len(ndr.ndr64_offsets),
+        "ndr64_occurrences_at_least": ndr.ndr64_truncated,
+        "interface_count": len(records),
+        "interfaces": [record_to_dict(record) for record in records],
+        "warnings": list(warnings),
+    }
+
+
+def _count_phrase(count: Optional[int], at_least: bool) -> str:
+    if count is None:
+        return "unknown"
+    return f"at least {count}" if at_least else str(count)
+
+
+def _summary_line(pe: PeImage, records: Sequence[InterfaceRecord], name: str) -> str:
+    if not records:
+        return f"No RPC server interfaces (RPC_SERVER_INTERFACE) were found in {name} ({pe.arch})."
+    return f"{len(records)} RPC server interfaces found in {name} ({pe.arch}, {pe.pointer_size * 8}-bit)."
+
+
+def markdown_report(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecord], warnings: Sequence[str],
+                    title: str, name: str) -> str:
+    lines = [f"# {_md(title)}", "", _md(_summary_line(pe, records, name)), ""]
+    if ndr.ndr64_present:
+        lines += [f"NDR64 transfer syntax present ({_count_phrase(len(ndr.ndr64_offsets), ndr.ndr64_truncated)} "
+                  "occurrences of the NDR64 GUID).", ""]
+    if records:
+        lines += ["| Interface UUID | Ver | RVA | Section | Opnums | Flags | Proc fmt | Type fmt |",
+                  "|---|---|---|---|---|---|---|---|"]
+        for record in records:
+            lines.append(
+                f"| `{_md(record.interface_uuid)}` | {_md(record.interface_version)} | "
+                f"{_md(_hex(record.rva) or '-')} | {_md(_safe_name(record.section) or '-')} | "
+                f"{_md(_count_phrase(record.opnum_count, record.opnum_count_truncated))} | "
+                f"{_md(_hex(record.flags) or '-')} | {_md(_hex(record.proc_format_string_rva) or '-')} | "
+                f"{_md(_hex(record.type_format_string_rva) or '-')} |")
+        lines.append("")
+    if warnings:
+        lines += ["## Warnings", ""] + [f"- {_md(warning)}" for warning in warnings] + [""]
+    return "\n".join(lines)
+
+
+def plaintext_report(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecord], warnings: Sequence[str],
+                     title: str, name: str) -> str:
+    lines = [title, "=" * min(len(title), 80), "", _summary_line(pe, records, name), ""]
+    if ndr.ndr64_present:
+        lines.append(f"NDR64 transfer syntax present ({_count_phrase(len(ndr.ndr64_offsets), ndr.ndr64_truncated)} "
+                     "occurrences).")
+        lines.append("")
+    for record in records:
+        lines.append(f"{record.interface_uuid} v{record.interface_version}  "
+                     f"{_hex(record.rva) or '-'}  {_safe_name(record.section) or '-'}  "
+                     f"opnums={_count_phrase(record.opnum_count, record.opnum_count_truncated)}  "
+                     f"flags={_hex(record.flags) or '-'}")
+    if warnings:
+        lines += ["", "Warnings:"] + [f"  {warning}" for warning in warnings]
+    return "\n".join(lines) + "\n"
+
+
+_MD_SPECIAL = "\\`*_[]<>|"
+
+
+def _md(text: object) -> str:
+    """``text`` (from the file) as inert one-line Markdown."""
+    out = []
+    for char in str(text):
+        if char in _MD_SPECIAL:
+            out.append("\\" + char)
+        elif ord(char) < 0x20 or ord(char) == 0x7F:
+            out.append(f"\\x{ord(char):02x}")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+#: Most interfaces summarised in the stored metadata (a huge inventory stays a small summary).
+MAX_METADATA_INTERFACES = 4096
+
+
+def metadata_summary(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecord]) -> Dict[str, Any]:
+    """A compact summary for ``bv.store_metadata`` (strings, integers, lists and dicts only)."""
+    entries: List[Dict[str, Any]] = []
+    for record in records[:MAX_METADATA_INTERFACES]:
+        entries.append({"uuid": record.interface_uuid, "version": record.interface_version,
+                        "rva": _hex(record.rva) or "", "opnums": record.opnum_count or 0})
+    return {
+        "format": METADATA_FORMAT,
+        "version": METADATA_VERSION,
+        "arch": pe.arch,
+        "interface_count": len(records),
+        "interfaces_truncated": len(records) > MAX_METADATA_INTERFACES,
+        "ndr64_present": ndr.ndr64_present,
+        "interfaces": entries,
+    }
+
+
+def counts(records: Sequence[InterfaceRecord]) -> Tuple[int, int]:
+    """``(interfaces, interfaces that resolved interpreter information)`` for a quick log line."""
+    resolved = sum(1 for record in records if record.interpreter_info_rva is not None)
+    return len(records), resolved

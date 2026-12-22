@@ -239,3 +239,62 @@ def test_walk_reports_cap_warnings():
     assert any("section table was clamped" in w for w in warnings)
     assert any("NDR32 GUID scan hit its cap" in w for w in warnings)
     assert any("NDR64 GUID scan hit its cap" in w for w in warnings)
+
+
+def test_handlers_truncated_when_opnum_count_clamped_with_readable_array(monkeypatch):
+    # A-A2: DispatchTableCount above MAX_OPNUMS with every clamped slot readable must still flag the handler
+    # list "at least N" (the slots past the cap were dropped).
+    monkeypatch.setattr(iface, "MAX_OPNUMS", 2)
+    spec = synthbin.InterfaceSpec(opnum_count=3)
+    _pe, (records, _warn) = _analyze(synthbin.build_file("x64", [spec]).data)
+    record = records[0]
+    assert record.opnum_count == 2 and record.opnum_count_truncated is True
+    assert len(record.handler_rvas) == 2
+    assert record.handlers_truncated is True
+
+
+def test_handlers_not_truncated_when_count_fits():
+    _pe, (records, _warn) = _analyze(synthbin.build_file("x64", [synthbin.InterfaceSpec(opnum_count=3)]).data)
+    assert records[0].opnum_count_truncated is False and records[0].handlers_truncated is False
+
+
+def test_walk_result_carries_the_interface_cap_flag(monkeypatch):
+    # A-A1: the cap flag is structured, not only a warning string; walk() keeps its two-value shape.
+    monkeypatch.setattr(iface, "MAX_INTERFACES", 2)
+    specs = [synthbin.InterfaceSpec(uuid=f"{n:08x}-1111-1111-1111-111111111111", opnum_count=1)
+             for n in range(5)]
+    pe = PeImage.parse(synthbin.build_file("x64", specs).data)
+    result = iface.walk_result(pe, scan(pe))
+    assert len(result.records) == 2 and result.interfaces_truncated is True
+    records, warnings = walk(pe, scan(pe))
+    assert records == result.records and warnings == result.warnings
+    small = PeImage.parse(synthbin.simple_file("x64").data)
+    assert iface.walk_result(small, scan(small)).interfaces_truncated is False
+
+
+def test_no_interpreter_note_uses_the_midl_terms():
+    # D-D3: an absent InterpreterInfo means hand-written or /Os (mixed-mode, non-stubless) stubs.
+    spec = synthbin.InterfaceSpec(with_interpreter=False, opnum_count=1)
+    _pe, (records, _warn) = _analyze(synthbin.build_file("x64", [spec]).data)
+    note = next(note for note in records[0].notes if "no interpreter" in note)
+    assert "non-stubless" in note and "/Os" in note
+
+
+def test_oversized_size_of_headers_does_not_override_the_section_map():
+    # A-A4: SizeOfHeaders larger than the first section's PointerToRawData (legal for the loader) must not
+    # turn section bytes into header identity mappings.
+    result = synthbin.simple_file("x64")
+    pe = PeImage.parse(result.data)
+    placed = result.placed[0]
+    offset = pe.rva_to_offset(placed.interface_rva)
+    data = bytearray(result.data)
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    struct.pack_into("<I", data, pe_off + 24 + 60, len(data))  # SizeOfHeaders covers the whole file
+    crafted = PeImage.parse(bytes(data))
+    assert crafted.size_of_headers > min(s.raw_pointer for s in crafted.sections)
+    assert crafted.offset_to_rva(offset) == placed.interface_rva
+    assert crafted.rva_to_offset(placed.interface_rva) == offset
+    _crafted, (records, _warn) = _analyze(bytes(data))
+    assert records[0].rva == placed.interface_rva
+    assert records[0].section != ""
+    assert records[0].handler_rvas == tuple(placed.handler_rvas)

@@ -67,10 +67,10 @@ def find_bytes(data, needle: bytes, start: int = 0, window: int = FIND_WINDOW) -
     if window < 1:
         raise ValueError("the search window must be at least one byte")
     size = len(data)
-    if not needle:
-        return bytes(data[:0]).find(needle) if size else 0
     if start < 0:
         start = max(0, size + start)
+    if not needle:
+        return start if start <= size else -1
     overlap = len(needle) - 1
     position = start
     while position < size:
@@ -309,24 +309,26 @@ class PeImage:
         """The file offset that holds the bytes mapped at ``rva``, or ``None`` when none does."""
         if rva < 0:
             return None
+        #: Sections first: ``SizeOfHeaders`` comes from the file unvalidated and may overlap a section's
+        #: bytes, so the header identity mapping is only the fallback (as the loader and pefile resolve it).
+        section = _index_lookup(self._rva_file_index, rva)
+        if section is not None:
+            offset = section.raw_pointer + (rva - section.virtual_address)
+            return offset if 0 <= offset < self.size else None
         if rva < self.size_of_headers and rva < self.size:
             return rva
-        section = _index_lookup(self._rva_file_index, rva)
-        if section is None:
-            return None
-        offset = section.raw_pointer + (rva - section.virtual_address)
-        return offset if 0 <= offset < self.size else None
+        return None
 
     def offset_to_rva(self, offset: int) -> Optional[int]:
         """The RVA mapped from file ``offset``, or ``None`` when the offset backs no mapped bytes."""
         if offset < 0 or offset >= self.size:
             return None
+        section = _index_lookup(self._offset_index, offset)
+        if section is not None:
+            return section.virtual_address + (offset - section.raw_pointer)
         if offset < self.size_of_headers:
             return offset
-        section = _index_lookup(self._offset_index, offset)
-        if section is None:
-            return None
-        return section.virtual_address + (offset - section.raw_pointer)
+        return None
 
     def va_to_rva(self, va: int) -> Optional[int]:
         """The RVA for an absolute virtual address, or ``None`` when ``va`` is below the image base."""

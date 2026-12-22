@@ -2,17 +2,20 @@
 
 The core is a raw-bytes PE parser, so this adapter feeds it the bytes of the
 view's underlying file (``bv.file.raw``) and then maps the recovered RVAs to
-addresses in the loaded view to place names and comments.  Mapping is
-best-effort and guarded: the preferred image base is tried first, then the
-view's own base, and an interface whose address cannot be resolved is left
-unlabelled rather than labelled at a wrong address.
+addresses in the loaded view to place names and comments.  Mapping goes
+through the file offset: the RVA is turned into a file offset with the PE
+section table, and the view's own segment map
+(``bv.get_address_for_data_offset``) gives the address that holds those file
+bytes, so a rebased view or the Raw view is labelled where the bytes really
+are.  An interface whose address cannot be resolved is left unlabelled rather
+than labelled at a wrong address.
 """
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import binaryninja as bn
 
@@ -22,8 +25,8 @@ from .core.report import METADATA_FORMAT, METADATA_VERSION
 
 __all__ = [
     "COMMENT_PREFIX", "LOGGER_NAME", "METADATA_KEY", "MAX_FILE_BYTES", "AnnotateSummary", "annotate",
-    "file_name", "log", "read_file_bytes", "resolve_address", "show_message", "show_report", "store_summary",
-    "stored_summary", "ui_enabled",
+    "file_name", "log", "read_file", "read_file_bytes", "resolve_address", "show_message", "show_report",
+    "store_summary", "stored_summary", "ui_enabled",
 ]
 
 LOGGER_NAME = "RPC Interface Inventory"
@@ -91,27 +94,35 @@ def read_file_bytes(bv, max_bytes: int = MAX_FILE_BYTES) -> Optional[bytes]:
 
     Returns ``None`` when the raw view is unavailable.  The core needs the
     on-disk file layout, so the mapped view's bytes are not a substitute.
+    :func:`read_file` also says whether the cap cut the file short.
     """
+    return read_file(bv, max_bytes)[0]
+
+
+def read_file(bv, max_bytes: int = MAX_FILE_BYTES) -> Tuple[Optional[bytes], bool]:
+    """``(bytes, truncated)``: :func:`read_file_bytes`, plus ``True`` when the file was cut at ``max_bytes``."""
     metadata = getattr(bv, "file", None)
     raw = getattr(metadata, "raw", None)
     if raw is None:
-        return None
+        return None, False
     try:
         start = int(getattr(raw, "start", 0))
         length = int(getattr(raw, "end", start)) - start
     except (TypeError, ValueError):
-        return None
+        return None, False
     if length <= 0:
-        return None
+        return None, False
+    truncated = False
     if length > max_bytes:
         log("warn", f"the file is larger than {max_bytes:#x} bytes; only the first {max_bytes:#x} are read")
         length = max_bytes
+        truncated = True
     try:
         data = raw.read(start, length)
     except Exception as exc:  # a read failure must not crash the command
         log("error", f"could not read the file bytes: {exc}")
-        return None
-    return bytes(data or b"")
+        return None, False
+    return bytes(data or b""), truncated
 
 
 # --------------------------------------------------------------------------- results -> view
@@ -120,18 +131,28 @@ def read_file_bytes(bv, max_bytes: int = MAX_FILE_BYTES) -> Optional[bytes]:
 def resolve_address(bv, pe: PeImage, rva: int) -> Optional[int]:
     """The address in ``bv`` that holds the bytes at image ``rva``, or ``None`` when none maps.
 
-    The preferred image base is tried first (an unrebased load), then the
-    view's own base; a result is accepted only when it lies inside the view.
+    ``rva`` is turned into a file offset with the PE section table, and the
+    view's segment map (``get_address_for_data_offset``) gives the address of
+    those file bytes, which is right for an unrebased, a rebased and a Raw
+    view alike.  A result is accepted only when it lies inside the view.
     """
     start = getattr(bv, "start", None)
     end = getattr(bv, "end", None)
     if not isinstance(start, int) or not isinstance(end, int):
         return None
-    for base in (pe.image_base, start):
-        address = base + rva
-        if start <= address < end:
-            return address
-    return None
+    offset = pe.rva_to_offset(rva)
+    if offset is None:
+        return None
+    mapper = getattr(bv, "get_address_for_data_offset", None)
+    if not callable(mapper):
+        return None
+    try:
+        address = mapper(offset)
+    except Exception:  # a view without a segment map for this offset
+        return None
+    if not isinstance(address, int) or isinstance(address, bool) or not start <= address < end:
+        return None
+    return address
 
 
 @dataclass
@@ -141,10 +162,15 @@ class AnnotateSummary:
     unresolved: int = 0
     errors: int = 0
     reverted: bool = False
+    cancelled: bool = False
 
 
 class _UndoState:
     reverted = False
+
+
+class _Cancelled(Exception):
+    """Raised inside the undo group when the task is cancelled, so the partial annotation is rolled back."""
 
 
 @contextmanager
@@ -184,13 +210,21 @@ def _short_uuid(uuid: str) -> str:
     return uuid.split("-", 1)[0] if uuid else "interface"
 
 
-def annotate(bv, pe: PeImage, records: Sequence[InterfaceRecord]) -> AnnotateSummary:
-    """Name and comment each resolvable interface structure in one undo step (best-effort)."""
+def annotate(bv, pe: PeImage, records: Sequence[InterfaceRecord],
+             should_cancel: Optional[Callable[[], bool]] = None) -> AnnotateSummary:
+    """Name and comment each resolvable interface structure in one undo step (best-effort).
+
+    ``should_cancel`` is polled before each record; when it returns ``True``
+    the undo group is rolled back where the API allows it, and the summary's
+    ``cancelled`` and ``reverted`` flags say what happened to the view.
+    """
     summary = AnnotateSummary()
     state = _UndoState()
     try:
         with _undo_group(bv) as state:
             for record in records:
+                if should_cancel is not None and should_cancel():
+                    raise _Cancelled()
                 if record.rva is None:
                     summary.unresolved += 1
                     continue
@@ -199,6 +233,11 @@ def annotate(bv, pe: PeImage, records: Sequence[InterfaceRecord]) -> AnnotateSum
                     summary.unresolved += 1
                     continue
                 _annotate_one(bv, address, record, summary)
+    except _Cancelled:
+        summary.cancelled = True
+        summary.reverted = state.reverted
+        log("warn", "annotation was cancelled and rolled back" if summary.reverted
+            else "annotation was cancelled; the changes made before the cancel were kept")
     except Exception as exc:  # a view error must not crash the command
         summary.reverted = state.reverted
         summary.errors += 1

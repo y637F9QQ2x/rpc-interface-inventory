@@ -11,9 +11,12 @@ from rpc_interface_inventory.core import inventory_records
 from rpc_interface_inventory.core.pe import PeImage
 
 
-def _loaded(result):
+def _loaded(result, base=None):
+    """A view of ``result`` mapped as the PE loader maps it (at the image base unless ``base`` rebases it)."""
+    base = result.image_base if base is None else base
     raw = bn.BinaryView(result.data, start=0, filename="sample.dll")
-    return bn.BinaryView(bytes(0x40000), start=result.image_base, raw=raw, filename="sample.dll")
+    return bn.BinaryView(bytes(0x40000), start=base, raw=raw, filename="sample.dll",
+                         segments=synthbin.loader_segments(result.data, base))
 
 
 def test_log_levels_and_ui(monkeypatch):
@@ -101,7 +104,7 @@ def test_resolve_address_uses_view_base_when_image_base_is_out_of_range():
     pe = PeImage.parse(result.data)
     rva = result.placed[0].interface_rva
     # A view mapped at a different base than the PE's preferred base.
-    bv = bn.BinaryView(bytes(0x40000), start=0x70000000, raw=bn.BinaryView(result.data, start=0))
+    bv = _loaded(result, base=0x70000000)
     assert adapter.resolve_address(bv, pe, rva) == 0x70000000 + rva
 
 
@@ -115,6 +118,109 @@ def test_resolve_address_none_when_unmapped_or_bad_view():
         start = None
         end = None
     assert adapter.resolve_address(_NoGeometry(), pe, 0x2000) is None
+
+
+def test_resolve_address_rebased_view_covering_the_preferred_base_uses_the_view_base():
+    # B-B3: a view rebased just below the preferred base, large enough that image_base + rva still lies inside
+    # it.  The old code accepted image_base + rva (unrelated bytes); the segment map gives the real address.
+    result = synthbin.simple_file("x64")
+    pe = PeImage.parse(result.data)
+    rva = result.placed[0].interface_rva
+    base = result.image_base - 0x10000
+    bv = _loaded(result, base=base)
+    assert bv.start <= result.image_base + rva < bv.end  # the old, wrong answer was inside the view
+    address = adapter.resolve_address(bv, pe, rva)
+    assert address == base + rva
+    offset = pe.rva_to_offset(rva)
+    assert address == bv.get_address_for_data_offset(offset)
+
+
+def test_resolve_address_on_the_raw_view_is_the_file_offset_not_the_rva():
+    # B-B3: on the Raw view (start 0, file offset == address) an RVA is not an address; the record is labelled
+    # at its file offset, where the bytes are in that view.
+    result = synthbin.simple_file("x64")
+    pe = PeImage.parse(result.data)
+    rva = result.placed[0].interface_rva
+    raw = bn.BinaryView(result.data, start=0, filename="sample.dll")
+    offset = pe.rva_to_offset(rva)
+    assert offset != rva
+    assert adapter.resolve_address(raw, pe, rva) == offset
+    assert raw.read(offset, 4) == result.data[offset:offset + 4]
+
+
+def test_resolve_address_none_without_a_segment_map_or_on_mapper_failure():
+    result = synthbin.simple_file("x64")
+    pe = PeImage.parse(result.data)
+    rva = result.placed[0].interface_rva
+
+    class _NoMapper:
+        start = result.image_base
+        end = result.image_base + 0x40000
+    assert adapter.resolve_address(_NoMapper(), pe, rva) is None
+
+    class _Raises(_NoMapper):
+        def get_address_for_data_offset(self, offset):
+            raise RuntimeError("no segment")
+    assert adapter.resolve_address(_Raises(), pe, rva) is None
+
+    class _Unmapped(_NoMapper):
+        def get_address_for_data_offset(self, offset):
+            return None
+    assert adapter.resolve_address(_Unmapped(), pe, rva) is None
+
+    class _Outside(_NoMapper):
+        def get_address_for_data_offset(self, offset):
+            return 0x10
+    assert adapter.resolve_address(_Outside(), pe, rva) is None
+
+
+def test_read_file_reports_truncation():
+    # B-B4: the cap is returned in structured form, not only logged.
+    result = synthbin.simple_file("x64")
+    bv = _loaded(result)
+    data, truncated = adapter.read_file(bv, max_bytes=16)
+    assert data is not None and len(data) == 16 and truncated is True
+    whole, whole_truncated = adapter.read_file(bv)
+    assert whole == result.data and whole_truncated is False
+    no_raw = bn.BinaryView(b"abc", start=0)
+    assert adapter.read_file(no_raw) == (None, False)
+
+
+def test_annotate_cancelled_rolls_back():
+    # B-B1: a cancel during annotation rolls the undo group back and says so.
+    specs = [synthbin.InterfaceSpec(uuid=f"{n:08x}-1111-1111-1111-111111111111", opnum_count=1)
+             for n in range(3)]
+    result = synthbin.build_file("x64", specs)
+    pe = PeImage.parse(result.data)
+    bv = _loaded(result)
+    records = inventory_records(result.data)
+    polls = []
+
+    def should_cancel():
+        polls.append(1)
+        return len(polls) > 1  # cancel after the first record was annotated
+
+    summary = adapter.annotate(bv, pe, records, should_cancel)
+    assert summary.cancelled is True and summary.reverted is True and summary.errors == 0
+    assert bv._user_symbols == {} and bv.comments == {}
+    assert any("cancelled and rolled back" in text for _lvl, text, _log in bn.LOG)
+
+
+def test_annotate_cancelled_without_revert_says_partial():
+    result = synthbin.simple_file("x64")
+    pe = PeImage.parse(result.data)
+    records = inventory_records(result.data)
+
+    class _NoRevert:
+        start = 0
+        end = 1 << 40
+
+        def get_address_for_data_offset(self, offset):
+            return offset
+
+    summary = adapter.annotate(_NoRevert(), pe, records, lambda: True)
+    assert summary.cancelled is True and summary.reverted is False
+    assert any("changes made before the cancel were kept" in text for _lvl, text, _log in bn.LOG)
 
 
 def test_annotate_names_and_comments_each_interface():

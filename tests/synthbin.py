@@ -333,3 +333,22 @@ def shared_chain_file(n_interfaces: int, dispatch_count: int) -> bytes:
                          0, 0, 0, 0, chars)
         out[raw_ptr:raw_ptr + len(content)] = content
     return bytes(out)
+
+
+def loader_segments(data: bytes, base: int) -> list:
+    """Fake ``Segment`` objects laid out as Binary Ninja's PE loader maps ``data`` at ``base``.
+
+    The headers map at ``base`` and each section at ``base + VirtualAddress``,
+    backed by the file bytes at its ``PointerToRawData``, so the fake view's
+    ``get_address_for_data_offset`` answers as a loaded PE view does.
+    """
+    import binaryninja as bn
+    from rpc_interface_inventory.core.pe import PeImage
+
+    pe = PeImage.parse(data)
+    headers = min(pe.size_of_headers, len(data))
+    segments = [bn.Segment(base, headers, data_length=headers, data_offset=0)]
+    for section in pe.sections:
+        segments.append(bn.Segment(base + section.virtual_address, section.mapped_size,
+                                   data_length=section.file_size, data_offset=section.raw_pointer))
+    return segments

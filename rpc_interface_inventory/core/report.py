@@ -25,7 +25,8 @@ TOOL = "rpc-interface-inventory"
 FORMAT = 1
 #: What the summary stored in a Binary Ninja view's metadata says it is, and its version.
 METADATA_FORMAT = "rpc-interface-inventory-state"
-METADATA_VERSION = 1
+#: Version 2: an entry omits ``opnums`` when the count is unknown and carries ``opnums_at_least``.
+METADATA_VERSION = 2
 #: Longest section name shown in a record (names come from the file and are escaped before display).
 MAX_SHOWN = 64
 
@@ -71,8 +72,11 @@ def record_to_dict(record: InterfaceRecord) -> Dict[str, Any]:
 
 
 def build_inventory(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecord],
-                    warnings: Sequence[str]) -> Dict[str, Any]:
-    """The full JSON inventory for one PE file: module header plus the ``interfaces`` array."""
+                    warnings: Sequence[str], *, interfaces_truncated: bool = False) -> Dict[str, Any]:
+    """The full JSON inventory for one PE file: module header plus the ``interfaces`` array.
+
+    ``interfaces_truncated`` (from :class:`~.interface.WalkResult`) marks ``interface_count`` as "at least N".
+    """
     return {
         "tool": TOOL,
         "format": FORMAT,
@@ -87,6 +91,7 @@ def build_inventory(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecord
         "ndr64_occurrences": len(ndr.ndr64_offsets),
         "ndr64_occurrences_at_least": ndr.ndr64_truncated,
         "interface_count": len(records),
+        "interface_count_at_least": bool(interfaces_truncated),
         "interfaces": [record_to_dict(record) for record in records],
         "warnings": list(warnings),
     }
@@ -98,15 +103,16 @@ def _count_phrase(count: Optional[int], at_least: bool) -> str:
     return f"at least {count}" if at_least else str(count)
 
 
-def _summary_line(pe: PeImage, records: Sequence[InterfaceRecord], name: str) -> str:
+def _summary_line(pe: PeImage, records: Sequence[InterfaceRecord], name: str, at_least: bool = False) -> str:
     if not records:
         return f"No RPC server interfaces (RPC_SERVER_INTERFACE) were found in {name} ({pe.arch})."
-    return f"{len(records)} RPC server interfaces found in {name} ({pe.arch}, {pe.pointer_size * 8}-bit)."
+    return (f"{_count_phrase(len(records), at_least)} RPC server interfaces found in {name} "
+            f"({pe.arch}, {pe.pointer_size * 8}-bit).")
 
 
 def markdown_report(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecord], warnings: Sequence[str],
-                    title: str, name: str) -> str:
-    lines = [f"# {_md(title)}", "", _md(_summary_line(pe, records, name)), ""]
+                    title: str, name: str, *, interfaces_truncated: bool = False) -> str:
+    lines = [f"# {_md(title)}", "", _md(_summary_line(pe, records, name, interfaces_truncated)), ""]
     if ndr.ndr64_present:
         lines += [f"NDR64 transfer syntax present ({_count_phrase(len(ndr.ndr64_offsets), ndr.ndr64_truncated)} "
                   "occurrences of the NDR64 GUID).", ""]
@@ -127,8 +133,8 @@ def markdown_report(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecord
 
 
 def plaintext_report(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecord], warnings: Sequence[str],
-                     title: str, name: str) -> str:
-    lines = [title, "=" * min(len(title), 80), "", _summary_line(pe, records, name), ""]
+                     title: str, name: str, *, interfaces_truncated: bool = False) -> str:
+    lines = [title, "=" * min(len(title), 80), "", _summary_line(pe, records, name, interfaces_truncated), ""]
     if ndr.ndr64_present:
         lines.append(f"NDR64 transfer syntax present ({_count_phrase(len(ndr.ndr64_offsets), ndr.ndr64_truncated)} "
                      "occurrences).")
@@ -163,18 +169,28 @@ def _md(text: object) -> str:
 MAX_METADATA_INTERFACES = 4096
 
 
-def metadata_summary(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecord]) -> Dict[str, Any]:
-    """A compact summary for ``bv.store_metadata`` (strings, integers, lists and dicts only)."""
+def metadata_summary(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecord], *,
+                     interfaces_truncated: bool = False) -> Dict[str, Any]:
+    """A compact summary for ``bv.store_metadata`` (strings, integers, booleans, lists and dicts only).
+
+    An entry's ``opnums`` key is omitted when the count is unknown (metadata
+    cannot hold ``None``), and ``opnums_at_least`` marks a clamped count.
+    ``interfaces_truncated`` is set when this summary's own cap dropped entries
+    or when the walk itself stopped at its cap (the caller passes that flag).
+    """
     entries: List[Dict[str, Any]] = []
     for record in records[:MAX_METADATA_INTERFACES]:
-        entries.append({"uuid": record.interface_uuid, "version": record.interface_version,
-                        "rva": _hex(record.rva) or "", "opnums": record.opnum_count or 0})
+        entry: Dict[str, Any] = {"uuid": record.interface_uuid, "version": record.interface_version,
+                                 "rva": _hex(record.rva) or "", "opnums_at_least": record.opnum_count_truncated}
+        if record.opnum_count is not None:
+            entry["opnums"] = record.opnum_count
+        entries.append(entry)
     return {
         "format": METADATA_FORMAT,
         "version": METADATA_VERSION,
         "arch": pe.arch,
         "interface_count": len(records),
-        "interfaces_truncated": len(records) > MAX_METADATA_INTERFACES,
+        "interfaces_truncated": len(records) > MAX_METADATA_INTERFACES or bool(interfaces_truncated),
         "ndr64_present": ndr.ndr64_present,
         "interfaces": entries,
     }

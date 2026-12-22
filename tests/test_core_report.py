@@ -140,3 +140,45 @@ def test_counts_helper():
     pe, _ndr, records, _warn = _parts()
     total, resolved = counts(records)
     assert total == 1 and resolved == 1
+
+
+def test_interface_count_at_least_in_json_and_headlines():
+    # A-A1: a capped walk shows "at least N" in the JSON flag and both report headlines.
+    pe, ndr, records, warnings = _parts()
+    inv = build_inventory(pe, ndr, records, warnings)
+    assert inv["interface_count_at_least"] is False
+    capped = build_inventory(pe, ndr, records, warnings, interfaces_truncated=True)
+    assert capped["interface_count"] == 1 and capped["interface_count_at_least"] is True
+    md = markdown_report(pe, ndr, records, warnings, "T", "x.dll", interfaces_truncated=True)
+    assert "at least 1 RPC server interfaces found" in md
+    text = plaintext_report(pe, ndr, records, warnings, "T", "x.dll", interfaces_truncated=True)
+    assert "at least 1 RPC server interfaces found" in text
+    plain = markdown_report(pe, ndr, records, warnings, "T", "x.dll")
+    assert "at least" not in plain.split("\n")[2]
+
+
+def test_inventory_entry_point_sets_the_cap_flag(monkeypatch):
+    from rpc_interface_inventory.core import interface as iface
+
+    monkeypatch.setattr(iface, "MAX_INTERFACES", 1)
+    specs = [synthbin.InterfaceSpec(uuid=f"{n:08x}-1111-1111-1111-111111111111", opnum_count=1)
+             for n in range(3)]
+    data = inventory(synthbin.build_file("x64", specs).data)
+    assert data["interface_count"] == 1 and data["interface_count_at_least"] is True
+
+
+def test_metadata_summary_walk_cap_and_opnum_flags():
+    # A-A1 / A-A3: the walk cap ORs into interfaces_truncated; an unknown opnum count is omitted (never 0) and a
+    # clamped count carries opnums_at_least.
+    import dataclasses
+
+    pe, ndr, records, _warn = _parts()
+    assert metadata_summary(pe, ndr, records, interfaces_truncated=True)["interfaces_truncated"] is True
+    base = records[0]
+    unknown = dataclasses.replace(base, opnum_count=None, opnum_count_truncated=False)
+    clamped = dataclasses.replace(base, opnum_count=65536, opnum_count_truncated=True)
+    entries = metadata_summary(pe, ndr, [base, unknown, clamped])["interfaces"]
+    assert entries[0]["opnums"] == base.opnum_count and entries[0]["opnums_at_least"] is False
+    assert "opnums" not in entries[1] and entries[1]["opnums_at_least"] is False
+    assert entries[2]["opnums"] == 65536 and entries[2]["opnums_at_least"] is True
+    assert METADATA_VERSION == 2

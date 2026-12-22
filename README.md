@@ -38,7 +38,8 @@ Inventory` logger.
   record per interface, with RVAs as hex strings. It is designed to be produced
   for one file at a time and collected across a directory.
 - **View labels.** In Binary Ninja the interface structures can be named
-  (`RPC_SERVER_INTERFACE_<uuid>`) and commented in one undo step; the mapping
+  (`RPC_SERVER_INTERFACE_<first UUID group>`, for example
+  `RPC_SERVER_INTERFACE_12345778`) and commented in one undo step; the mapping
   from RVA to address is best-effort and an interface that cannot be mapped is
   left unlabelled rather than labelled at a wrong address.
 - **Bounded and safe.** The core uses only the Python standard library, bounds
@@ -71,7 +72,7 @@ Notes:
   only one `[rpc-inventory]` comment line is added per address.
 - The summary of a run is stored in the view metadata under
   `rpc_interface_inventory.state` (`format` is `rpc-interface-inventory-state`
-  and `version` is `1`; treat anything else as absent).
+  and `version` is `2`; treat anything else as absent).
 
 Settings:
 
@@ -101,16 +102,18 @@ itself, so a host can read the file and fan the analysis out over many files.
 ## Limitations
 
 - This reads the classic interpreted MIDL server layout. Interfaces compiled
-  without the NDR interpreter (hand-written or `-Os` stubless stubs) are still
-  listed from the `RPC_SERVER_INTERFACE` fields, but their interpreter-derived
+  without the NDR interpreter (hand-written or `/Os` mixed-mode, non-stubless
+  stubs) are still listed from the `RPC_SERVER_INTERFACE` fields, but their
+  interpreter-derived
   fields (proc and type format strings, per-opnum handlers) are absent and a
   note says so.
 - It does not decode the NDR format strings into method signatures or IDL; it
   records the RVAs so a deeper pass (or Binary Ninja) can decode them. It is a
   triage layer, not an IDL decompiler.
-- Addresses from the file are RVAs and file offsets; the best-effort mapping to
-  loaded-view addresses assumes the preferred image base or the view's own
-  base, and leaves an interface unlabelled when neither maps.
+- Addresses from the file are RVAs and file offsets; the mapping to view
+  addresses goes from the RVA to its file offset and then through the view's
+  own segment map, and leaves an interface unlabelled when no segment holds
+  those file bytes.
 - Endpoints, the security callback and the protocol-sequence list are not read.
 - ARM64 coverage follows the same PE32+ layout as x64; NDR64-only prevalence on
   ARM64 images has not been measured, so NDR64 is reported only as GUID

@@ -26,7 +26,8 @@ from .errors import ParseError
 from .ndr_scan import NDR32_GUID, NDR32_PATTERN, NdrScan, TRANSFER_SYNTAX_FIELD_OFFSET
 from .pe import PeImage
 
-__all__ = ["MAX_INTERFACES", "MAX_OPNUMS", "MAX_TOTAL_HANDLERS", "InterfaceRecord", "format_guid", "walk"]
+__all__ = ["MAX_INTERFACES", "MAX_OPNUMS", "MAX_TOTAL_HANDLERS", "InterfaceRecord", "WalkResult", "format_guid",
+           "walk", "walk_result"]
 
 #: Most per-opnum handler pointers read from one interface; a larger ``DispatchTableCount`` is clamped and the
 #: record reports "at least N".  Real interfaces have at most a few hundred methods.
@@ -235,9 +236,12 @@ def _record(pe: PeImage, start: int, length: int, budget: "_HandlerBudget") -> I
     dispatch_array_va = info.get("dispatch_va") if info else None
     if dispatch_array_va and opnum_count:
         handler_rvas, handlers_truncated = _handlers(pe, dispatch_array_va, opnum_count, budget)
+        #: ``opnum_count`` was already clamped to MAX_OPNUMS, so ``_handlers`` cannot see that the declared
+        #: DispatchTableCount was larger; carry the clamp into the handler list's "at least N" flag.
+        handlers_truncated = handlers_truncated or opnum_truncated
     notes: List[str] = []
     if not interpreter_va:
-        notes.append("no interpreter information (hand-written or stubless stubs)")
+        notes.append("no interpreter information (hand-written or /Os mixed-mode, non-stubless stubs)")
     elif info.get("rva") is None:
         notes.append("interpreter information pointer does not resolve in this image")
     return InterfaceRecord(
@@ -263,12 +267,29 @@ def _record(pe: PeImage, start: int, length: int, budget: "_HandlerBudget") -> I
     )
 
 
+@dataclass(frozen=True)
+class WalkResult:
+    """What :func:`walk_result` found: the records, the warnings, and whether the interface cap stopped the walk."""
+
+    records: List[InterfaceRecord]
+    warnings: List[str]
+    #: ``True`` when :data:`MAX_INTERFACES` stopped the walk, so ``len(records)`` is "at least N".
+    interfaces_truncated: bool
+
+
 def walk(pe: PeImage, ndr: NdrScan) -> Tuple[List[InterfaceRecord], List[str]]:
     """Validate and read every candidate in ``ndr``; returns ``(records, warnings)`` sorted by file offset.
 
     Each warning names a cap that dropped data or a candidate that could not be
     read; the records themselves carry their own per-interface truncation flags.
+    :func:`walk_result` also returns the interface-cap flag in structured form.
     """
+    result = walk_result(pe, ndr)
+    return result.records, result.warnings
+
+
+def walk_result(pe: PeImage, ndr: NdrScan) -> WalkResult:
+    """:func:`walk`, plus whether the interface list was cut at :data:`MAX_INTERFACES`."""
     records: List[InterfaceRecord] = []
     warnings: List[str] = []
     seen = set()
@@ -301,4 +322,4 @@ def walk(pe: PeImage, ndr: NdrScan) -> Tuple[List[InterfaceRecord], List[str]]:
         warnings.append(f"the NDR32 GUID scan hit its cap; at least {len(ndr.ndr32_offsets)} occurrences exist")
     if ndr.ndr64_truncated:
         warnings.append(f"the NDR64 GUID scan hit its cap; at least {len(ndr.ndr64_offsets)} occurrences exist")
-    return records, warnings
+    return WalkResult(records, warnings, interfaces_truncated)

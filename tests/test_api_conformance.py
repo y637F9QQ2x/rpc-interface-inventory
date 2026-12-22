@@ -51,11 +51,13 @@ CLASS_METHODS_EXIST = {
     ("binaryview.py", "BinaryView"): ["read", "get_symbol_at", "define_user_symbol", "get_comment_at",
                                       "set_comment_at", "store_metadata", "query_metadata", "undoable_transaction",
                                       "begin_undo_actions", "commit_undo_actions", "revert_undo_actions",
-                                      "show_markdown_report"],
+                                      "show_markdown_report", "get_address_for_data_offset"],
     ("types.py", "Symbol"): ["__init__"],
 }
 CLASS_ATTRIBUTES = {
     ("binaryview.py", "BinaryView"): ["start", "end", "arch", "file", "segments"],
+    ("binaryview.py", "Segment"): ["data_offset", "data_length", "start", "end"],
+    ("plugin.py", "BackgroundTask"): ["cancelled", "progress"],
     ("filemetadata.py", "FileMetadata"): ["filename", "session_id", "display_name", "raw"],
     ("types.py", "CoreSymbol"): ["name", "address"],
 }

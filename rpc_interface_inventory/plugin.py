@@ -18,7 +18,7 @@ import binaryninja as bn
 
 from . import bn_adapter as adapter
 from .core.errors import ParseError
-from .core.interface import walk
+from .core.interface import walk_result
 from .core.ndr_scan import scan
 from .core.pe import PeImage
 from .core.report import build_inventory, markdown_report, metadata_summary, plaintext_report
@@ -133,12 +133,25 @@ class _Task(bn.BackgroundTaskThread):
     def _run(self) -> None:  # pragma: no cover - overridden
         raise NotImplementedError
 
+    def _cancel_requested(self) -> bool:
+        """``True`` once the user pressed Cancel on this task (polled between the stages)."""
+        return bool(getattr(self, "cancelled", False))
+
+    def _stop_if_cancelled(self) -> bool:
+        if not self._cancel_requested():
+            return False
+        adapter.log("info", f"{MENU}: cancelled on {adapter.file_name(self.bv)}.")
+        return True
+
     def _analyze(self):
-        """``(pe, ndr, records, warnings)`` for the view, or ``None`` when the file cannot be parsed."""
+        """``(pe, ndr, records, warnings, truncated)`` for the view, or ``None`` when it cannot be parsed or the
+        task was cancelled.  ``truncated`` is ``True`` when the interface count is only "at least N"."""
         self.progress = f"{MENU}: reading the file"
-        data = adapter.read_file_bytes(self.bv)
+        data, file_truncated = adapter.read_file(self.bv)
         if data is None:
             _notify(f"Could not read the file bytes of {adapter.file_name(self.bv)}.", level="warn")
+            return None
+        if self._stop_if_cancelled():
             return None
         self.progress = f"{MENU}: scanning for RPC interfaces"
         try:
@@ -146,48 +159,80 @@ class _Task(bn.BackgroundTaskThread):
         except ParseError as exc:
             _notify(f"{adapter.file_name(self.bv)} is not a PE file the inventory can read: {exc}", level="warn")
             return None
+        if self._stop_if_cancelled():
+            return None
         ndr = scan(pe)
-        records, warnings = walk(pe, ndr)
+        if self._stop_if_cancelled():
+            return None
+        result = walk_result(pe, ndr)
+        if self._stop_if_cancelled():
+            return None
+        records, warnings = result.records, list(result.warnings)
+        if file_truncated:
+            warnings.append(f"the file is larger than {adapter.MAX_FILE_BYTES:#x} bytes and only the first "
+                            f"{len(data):#x} bytes were read; the counts are at least the numbers shown")
         for warning in warnings:
             adapter.log("warn", warning)
-        return pe, ndr, records, warnings
+        return pe, ndr, records, warnings, result.interfaces_truncated or file_truncated
 
-    def _report(self, pe, ndr, records, warnings, *, applied: str = "") -> None:
+    def _report(self, pe, ndr, records, warnings, *, applied: str = "", truncated: bool = False) -> None:
         if not _setting("showReport", self.bv):
             return
         title = _title(self.bv)
         name = adapter.file_name(self.bv)
-        markdown = markdown_report(pe, ndr, records, warnings, title, name)
+        markdown = markdown_report(pe, ndr, records, warnings, title, name, interfaces_truncated=truncated)
         if applied:
             markdown += f"\n## Changes to the view\n\n{applied}\n"
-        adapter.show_report(self.bv, title, markdown, plaintext_report(pe, ndr, records, warnings, title, name))
+        adapter.show_report(self.bv, title, markdown,
+                            plaintext_report(pe, ndr, records, warnings, title, name, interfaces_truncated=truncated))
 
 
 class AnalyzeTask(_Task):
-    """Run the inventory; ``annotate`` also names and comments the interfaces in the view."""
+    """Run the inventory; ``annotate`` also names and comments the interfaces in the view.
 
-    def __init__(self, bv, *, annotate: bool) -> None:
+    ``store`` writes the run summary into the view metadata; Show Report (No
+    Changes) turns it off so that command leaves the view untouched.
+    """
+
+    def __init__(self, bv, *, annotate: bool, store: bool = True) -> None:
         super().__init__(bv, "inventorying RPC interfaces")
         self.annotate = annotate
+        self.store = store
 
     def _run(self) -> None:
         result = self._analyze()
         if result is None:
             return
-        pe, ndr, records, warnings = result
+        pe, ndr, records, warnings, truncated = result
         applied = ""
         if self.annotate and records:
+            if self._stop_if_cancelled():
+                return
             self.progress = f"{MENU}: annotating the view"
-            summary = adapter.annotate(self.bv, pe, records)
-            applied = (f"{summary.symbols} symbols defined, {summary.comments} comments added, "
-                       f"{summary.unresolved} interfaces not mapped to an address.")
-        adapter.store_summary(self.bv, metadata_summary(pe, ndr, records))
+            summary = adapter.annotate(self.bv, pe, records, self._cancel_requested)
+            if summary.cancelled:
+                kept = ("no changes were kept (rolled back)" if summary.reverted
+                        else f"the changes made before the cancel were kept ({summary.symbols} symbols defined, "
+                             f"{summary.comments} comments added)")
+                _notify(f"{MENU} was cancelled while annotating {adapter.file_name(self.bv)}; {kept}.",
+                        level="warn")
+                return
+            if summary.reverted:
+                applied = "No changes were kept: the annotation failed and was rolled back."
+            else:
+                applied = (f"{summary.symbols} symbols defined, {summary.comments} comments added, "
+                           f"{summary.unresolved} interfaces not mapped to an address.")
+            applied += f" {summary.errors} errors (see the log)."
+        if self._stop_if_cancelled():
+            return
+        if self.store:
+            adapter.store_summary(self.bv, metadata_summary(pe, ndr, records, interfaces_truncated=truncated))
         name = adapter.file_name(self.bv)
         if records:
             adapter.log("info", f"{name}: {len(records)} RPC server interfaces ({pe.arch}).")
         else:
             _notify(f"No RPC server interfaces were found in {name}.", level="warn")
-        self._report(pe, ndr, records, warnings, applied=applied)
+        self._report(pe, ndr, records, warnings, applied=applied, truncated=truncated)
         self.completed = True
 
 
@@ -202,8 +247,11 @@ class ExportTask(_Task):
         result = self._analyze()
         if result is None:
             return
-        pe, ndr, records, warnings = result
-        data = (json.dumps(build_inventory(pe, ndr, records, warnings), indent=1, ensure_ascii=False) + "\n")
+        pe, ndr, records, warnings, truncated = result
+        data = (json.dumps(build_inventory(pe, ndr, records, warnings, interfaces_truncated=truncated), indent=1,
+                           ensure_ascii=False) + "\n")
+        if self._stop_if_cancelled():
+            return
         try:
             Path(self.path).write_text(data, encoding="utf-8", newline="\n")
         except OSError as exc:
@@ -246,7 +294,7 @@ def inventory_interfaces(bv) -> Optional[AnalyzeTask]:
 
 def show_report_command(bv) -> Optional[AnalyzeTask]:
     """Command: enumerate the RPC interfaces and report them without changing the view."""
-    return _launch(bv, AnalyzeTask(bv, annotate=False))  # type: ignore[return-value]
+    return _launch(bv, AnalyzeTask(bv, annotate=False, store=False))  # type: ignore[return-value]
 
 
 def export_inventory(bv) -> Optional[ExportTask]:

@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 PKG = "rpc_interface_inventory"
 NAME = "RPC Interface Inventory"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 REQUIRED = {
     "pluginmetadataversion": int,
     "name": str,

@@ -339,11 +339,16 @@ class Symbol(CoreSymbol):
 class Segment:
     def __init__(self, start: int, length: int,
                  flags: int = SegmentFlag.SegmentReadable | SegmentFlag.SegmentExecutable,
-                 data_length: Optional[int] = None) -> None:
+                 data_length: Optional[int] = None, data_offset: int = 0) -> None:
         self._start = start
         self._length = length
         self._data_length = length if data_length is None else data_length
+        self._data_offset = data_offset
         self.flags = int(flags)
+
+    @property
+    def data_offset(self) -> int:
+        return self._data_offset
 
     @property
     def start(self) -> int:
@@ -482,6 +487,13 @@ class BinaryView:
     @property
     def segments(self) -> List[Segment]:
         return list(self._segments)
+
+    def get_address_for_data_offset(self, offset: int) -> Optional[int]:
+        """The address of the first segment that holds parent-view (file) ``offset``, as in Binary Ninja."""
+        for segment in self._segments:
+            if segment.data_offset <= offset < segment.data_offset + segment.data_length:
+                return segment.start + (offset - segment.data_offset)
+        return None
 
     # -- symbols
     def define_user_symbol(self, sym: CoreSymbol) -> None:

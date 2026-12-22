@@ -50,6 +50,17 @@ class InterfaceSpec:
     with_interpreter: bool = True
     with_handlers: bool = True
     with_type_format: bool = True
+    #: ``"server"`` (MIDL_SERVER_INFO), ``"client"`` (no dispatch table, MIDL_STUBLESS_PROXY_INFO) or
+    #: ``"callback_client"`` (a dispatch table and MIDL_STUBLESS_PROXY_INFO).
+    kind: str = "server"
+    #: The structure's own TransferSyntax GUID (NDR64 for an NDR64-only interface).
+    transfer_syntax: str = NDR32_GUID
+    #: Static ``(protseq, endpoint)`` byte strings (``None`` = a null pointer); ``None`` = no endpoint array.
+    endpoints: Optional[List[Tuple[Optional[bytes], Optional[bytes]]]] = None
+    #: Override ``RpcProtseqEndpointCount`` (defaults to ``len(endpoints)``).
+    endpoint_count: Optional[int] = None
+    #: Transfer-syntax GUIDs for a MIDL_SYNTAX_INFO array (``None`` = no array, the classic layout).
+    syntaxes: Optional[List[str]] = None
 
 
 @dataclass
@@ -65,6 +76,8 @@ class Placed:
     type_format_rva: Optional[int]
     handler_rvas: List[int]
     opnum_count: int
+    syntax_infos: List[Dict[str, Optional[int]]] = field(default_factory=list)
+    format_offset_rva: Optional[int] = None
 
 
 @dataclass
@@ -129,6 +142,33 @@ class PeBuilder:
         blob = b"".join(self.ptr_bytes(rva or None) for rva in pointers)
         return self.add_rdata(blob, align=self.ptr)
 
+    def _syntax_infos(self, guids: List[str]) -> Tuple[Optional[int], List[Dict[str, Optional[int]]]]:
+        """A MIDL_SYNTAX_INFO array, one entry per GUID; returns its RVA and the per-entry RVAs placed."""
+        entries = []
+        blob = bytearray()
+        for guid in guids:
+            ndr64 = guid == NDR64_GUID
+            # NDR64 leaves ProcString and TypeString empty and points FmtStringOffset at a table of pointers.
+            proc_rva = None if ndr64 else self.add_rdata(bytes([0x00, 0x48] + list(range(10))), align=2)
+            type_rva = None if ndr64 else self.add_rdata(bytes([0x00, 0x02] + list(range(6))), align=2)
+            offsets_rva = self.add_rdata(bytes(16), align=self.ptr)
+            entry = bytearray(guid_bytes(guid) + struct.pack("<HH", 1 if ndr64 else 2, 0))
+            while len(entry) % self.ptr:
+                entry.append(0)
+            for slot in (None, proc_rva, offsets_rva, type_rva, None, None, None):
+                entry += self.ptr_bytes(slot)
+            blob += entry
+            entries.append({"proc_rva": proc_rva, "type_rva": type_rva, "offsets_rva": offsets_rva})
+        if not guids:
+            return None, entries
+        return self.add_rdata(bytes(blob), align=self.ptr), entries
+
+    def _syntax_id(self, guid: str) -> int:
+        return self.add_rdata(guid_bytes(guid) + struct.pack("<HH", 2, 0), align=4)
+
+    def _inline(self, value: int) -> bytes:
+        return struct.pack("<Q" if self.ptr == 8 else "<I", value)
+
     def _server_info(self, spec: InterfaceSpec):
         """Build MIDL_SERVER_INFO and its chain; returns a dict of the RVAs placed."""
         handler_array_rva: Optional[int] = None
@@ -138,18 +178,47 @@ class PeBuilder:
         proc_rva = self.add_rdata(bytes([0x00, 0x48] + list(range(20))), align=2)
         type_rva = self.add_rdata(bytes([0x00, 0x01] + list(range(16))), align=2) if spec.with_type_format else None
         stub_rva = self._stub_desc(type_rva)
+        syntax_rva, syntax_entries = self._syntax_infos(spec.syntaxes or [])
+        transfer_rva = self._syntax_id(spec.syntaxes[0]) if spec.syntaxes else None
+        count = len(spec.syntaxes) if spec.syntaxes else spec.opnum_count
         # MIDL_SERVER_INFO: pStubDesc, DispatchTable, ProcString, FmtStringOffset, ThunkTable,
         # pTransferSyntax, nCount, pSyntaxInfo
-        slots = [stub_rva, handler_array_rva, proc_rva, None, None, None, None, None]
+        slots = [stub_rva, handler_array_rva, proc_rva, None, None, transfer_rva, None, syntax_rva]
         blob = bytearray()
         for index, slot in enumerate(slots):
             if index == 6:  # nCount is an inline integer, not a pointer
-                blob += struct.pack("<Q" if self.ptr == 8 else "<I", spec.opnum_count)
+                blob += self._inline(count)
             else:
                 blob += self.ptr_bytes(slot)
         info_rva = self.add_rdata(bytes(blob), align=self.ptr)
         return {"info_rva": info_rva, "proc_rva": proc_rva, "type_rva": type_rva,
-                "server_dispatch_rva": handler_array_rva, "handlers": placed_handlers}
+                "server_dispatch_rva": handler_array_rva, "handlers": placed_handlers, "syntaxes": syntax_entries}
+
+    def _proxy_info(self, spec: InterfaceSpec):
+        """Build MIDL_STUBLESS_PROXY_INFO (a client's interpreter information) and its chain."""
+        proc_rva = self.add_rdata(bytes([0x00, 0x48] + list(range(12))), align=2)
+        type_rva = self.add_rdata(bytes([0x00, 0x03] + list(range(8))), align=2) if spec.with_type_format else None
+        stub_rva = self._stub_desc(type_rva)
+        offsets_rva = self.add_rdata(bytes(8), align=2)
+        guids = spec.syntaxes if spec.syntaxes is not None else [spec.transfer_syntax]
+        syntax_rva, syntax_entries = self._syntax_infos(guids)
+        transfer_rva = self._syntax_id(guids[0] if guids else spec.transfer_syntax)
+        # MIDL_STUBLESS_PROXY_INFO: pStubDesc, ProcFormatString, FormatStringOffset, pTransferSyntax, nCount,
+        # pSyntaxInfo
+        blob = (self.ptr_bytes(stub_rva) + self.ptr_bytes(proc_rva) + self.ptr_bytes(offsets_rva)
+                + self.ptr_bytes(transfer_rva) + self._inline(len(guids)) + self.ptr_bytes(syntax_rva))
+        info_rva = self.add_rdata(blob, align=self.ptr)
+        return {"info_rva": info_rva, "proc_rva": proc_rva, "type_rva": type_rva, "server_dispatch_rva": None,
+                "handlers": [], "syntaxes": syntax_entries, "offsets_rva": offsets_rva}
+
+    def _endpoint_array(self, spec: InterfaceSpec) -> Optional[int]:
+        if spec.endpoints is None:
+            return None
+        blob = bytearray()
+        for protseq, endpoint in spec.endpoints:
+            for text in (protseq, endpoint):
+                blob += self.ptr_bytes(None if text is None else self.add_rdata(text, align=1))
+        return self.add_rdata(bytes(blob), align=self.ptr) if blob else None
 
     def _dispatch_table(self, count: int) -> int:
         thunk_rva = self.add_text(b"\xcc\xc3")
@@ -161,38 +230,48 @@ class PeBuilder:
         return self.add_rdata(bytes(blob), align=self.ptr)
 
     def add_interface(self, spec: InterfaceSpec) -> Placed:
-        dispatch_rva = self._dispatch_table(spec.opnum_count)
+        dispatch_rva = None if spec.kind == "client" else self._dispatch_table(spec.opnum_count)
         interp_rva: Optional[int] = None
         proc_rva: Optional[int] = None
         type_rva: Optional[int] = None
         server_dispatch_rva: Optional[int] = None
         handlers: List[int] = []
+        syntax_infos: List[Dict[str, Optional[int]]] = []
+        offsets_rva: Optional[int] = None
         if spec.with_interpreter:
-            info = self._server_info(spec)
+            info = self._server_info(spec) if spec.kind == "server" else self._proxy_info(spec)
             interp_rva = info["info_rva"]
             proc_rva = info["proc_rva"]
             type_rva = info["type_rva"]
             server_dispatch_rva = info["server_dispatch_rva"]
             handlers = info["handlers"]
-        blob = self._interface_bytes(spec, dispatch_rva, interp_rva)
+            syntax_infos = info["syntaxes"]
+            offsets_rva = info.get("offsets_rva")
+        endpoints_rva = self._endpoint_array(spec)
+        blob = self._interface_bytes(spec, dispatch_rva, interp_rva, endpoints_rva)
         interface_rva = self.add_rdata(blob, align=16)
         return Placed(uuid=spec.uuid, interface_rva=interface_rva, dispatch_table_rva=dispatch_rva,
                       interpreter_rva=interp_rva, server_dispatch_rva=server_dispatch_rva, proc_format_rva=proc_rva,
-                      type_format_rva=type_rva, handler_rvas=handlers, opnum_count=spec.opnum_count)
+                      type_format_rva=type_rva, handler_rvas=handlers, opnum_count=spec.opnum_count,
+                      syntax_infos=syntax_infos, format_offset_rva=offsets_rva)
 
-    def _interface_bytes(self, spec: InterfaceSpec, dispatch_rva: int, interp_rva: Optional[int]) -> bytes:
+    def _interface_bytes(self, spec: InterfaceSpec, dispatch_rva: Optional[int], interp_rva: Optional[int],
+                         endpoints_rva: Optional[int] = None) -> bytes:
         length = 0x44 if self.ptr == 4 else 0x60
         out = bytearray(length)
         struct.pack_into("<I", out, 0, length)
         out[4:20] = guid_bytes(spec.uuid)
         struct.pack_into("<HH", out, 20, spec.version[0], spec.version[1])
-        out[24:40] = guid_bytes(NDR32_GUID)
-        struct.pack_into("<HH", out, 40, 2, 0)
+        out[24:40] = guid_bytes(spec.transfer_syntax)
+        struct.pack_into("<HH", out, 40, 1 if spec.transfer_syntax == NDR64_GUID else 2, 0)
         if self.ptr == 4:
-            off = {"dispatch": 44, "interp": 60, "flags": 64}
+            off = {"dispatch": 44, "count": 48, "endpoints": 52, "interp": 60, "flags": 64}
         else:
-            off = {"dispatch": 48, "interp": 80, "flags": 88}
+            off = {"dispatch": 48, "count": 56, "endpoints": 64, "interp": 80, "flags": 88}
         out[off["dispatch"]:off["dispatch"] + self.ptr] = self.ptr_bytes(dispatch_rva)
+        count = spec.endpoint_count if spec.endpoint_count is not None else len(spec.endpoints or [])
+        struct.pack_into("<I", out, off["count"], count)
+        out[off["endpoints"]:off["endpoints"] + self.ptr] = self.ptr_bytes(endpoints_rva)
         out[off["interp"]:off["interp"] + self.ptr] = self.ptr_bytes(interp_rva)
         struct.pack_into("<I", out, off["flags"], spec.flags)
         return bytes(out)

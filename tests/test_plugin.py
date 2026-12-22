@@ -251,3 +251,31 @@ def test_interface_cap_reaches_export_and_stored_summary(monkeypatch, tmp_path):
     assert "at least 2 RPC server interfaces found" in bn.REPORTS[-1][2]
     assert "at least 2 RPC server interfaces found" in bn.REPORTS[-1][3]
     assert bv.query_metadata(METADATA_KEY)["interfaces_truncated"] is True
+
+
+def test_capped_counts_say_at_least_in_the_log_and_the_export_notice(monkeypatch, tmp_path):
+    # Suite rule 4: the info log line and the export notice use "at least N" when the walk was capped.
+    from rpc_interface_inventory.core import interface as iface
+
+    monkeypatch.setattr(iface, "MAX_INTERFACES", 2)
+    specs = [synthbin.InterfaceSpec(uuid=f"{n:08x}-1111-1111-1111-111111111111", opnum_count=1)
+             for n in range(4)]
+    bv = _views(synthbin.build_file("x64", specs))
+    plugin.inventory_interfaces(bv)
+    assert any("at least 2 RPC server interfaces (x64)" in text for _lvl, text, _log in bn.LOG)
+    target = tmp_path / "capped.json"
+    bn.queue_response("get_save_filename_input", str(target))
+    plugin.export_inventory(bv)
+    assert any("Wrote at least 2 RPC interfaces" in text for _lvl, text, _log in bn.LOG)
+
+
+def test_uncapped_counts_keep_the_plain_number(tmp_path):
+    bv = _views(synthbin.simple_file("x64"))
+    plugin.inventory_interfaces(bv)
+    assert any(": 1 RPC server interfaces (x64)." in text for _lvl, text, _log in bn.LOG)
+    target = tmp_path / "one.json"
+    bn.queue_response("get_save_filename_input", str(target))
+    plugin.export_inventory(bv)
+    assert any("Wrote 1 RPC interfaces of" in text for _lvl, text, _log in bn.LOG)
+    stored = bv.query_metadata(METADATA_KEY)
+    assert stored["interfaces"][0]["role"] == "server"

@@ -97,3 +97,47 @@ def test_bounded_work_is_fast():  # pragma: no cover - opt-in timing guard
     for _ in range(200):
         PeImage.parse(data)
     assert time.monotonic() - start < 30
+
+
+#: Seeds for the client / NDR64-only / syntax-information / static-endpoint paths of the walker.
+_ROLE_SEEDS = [
+    synthbin.build_file("x64", [synthbin.InterfaceSpec(kind="client", syntaxes=[
+        "8a885d04-1ceb-11c9-9fe8-08002b104860", "71710533-beba-4937-8319-b5dbef9ccc36"])]).data,
+    synthbin.build_file("x86", [synthbin.InterfaceSpec(kind="client", with_interpreter=False),
+                                synthbin.InterfaceSpec(kind="callback_client", opnum_count=2)]).data,
+    synthbin.build_file("x64", [synthbin.InterfaceSpec(transfer_syntax="71710533-beba-4937-8319-b5dbef9ccc36",
+                                                       syntaxes=["71710533-beba-4937-8319-b5dbef9ccc36"])]).data,
+    synthbin.build_file("x86", [synthbin.InterfaceSpec(
+        syntaxes=["8a885d04-1ceb-11c9-9fe8-08002b104860"],
+        endpoints=[(b"ncacn_np\x00", b"\\pipe\\x\x00"), (b"ncalrpc\x00", None)])]).data,
+    synthbin.build_file("arm64", [synthbin.InterfaceSpec(endpoints=[(b"ncalrpc\x00", b"ep\x00")], flags=0x06000001,
+                                                         syntaxes=["8a885d04-1ceb-11c9-9fe8-08002b104860",
+                                                                   "71710533-beba-4937-8319-b5dbef9ccc36"])]).data,
+]
+
+
+def _mutate_ndr64(rng: random.Random, base: bytes) -> bytes:
+    """:func:`_mutate`, plus splicing the NDR64 GUID (the second anchor) at a random place."""
+    if rng.randrange(6) == 0:
+        data = bytearray(base)
+        pos = rng.randrange(max(1, len(data) - 16))
+        data[pos:pos + 16] = guid_bytes("71710533-beba-4937-8319-b5dbef9ccc36")
+        return bytes(data)
+    return _mutate(rng, base)
+
+
+def test_mutated_role_endpoint_and_syntax_files_never_crash():
+    rng = random.Random(0x5EED64)
+    for seed in _ROLE_SEEDS:
+        _run(seed)
+        for _ in range(MUTATIONS):
+            data = _mutate_ndr64(rng, seed)
+            _run(data)
+            try:
+                report = inventory(data)
+            except ParseError:
+                continue
+            for entry in report["interfaces"]:
+                # bounded per record, whatever the mutated counts say
+                assert len(entry["endpoints"]) <= 256 and len(entry["syntaxes"]) <= 16
+                assert entry["role"] in ("server", "client", "unknown")

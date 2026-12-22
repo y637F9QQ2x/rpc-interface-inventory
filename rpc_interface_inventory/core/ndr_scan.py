@@ -5,10 +5,13 @@ An ``RPC_SERVER_INTERFACE`` carries the NDR transfer syntax in its
 start of the structure on every architecture the reader supports.  So every
 occurrence of the NDR32 transfer-syntax GUID in the image is a candidate
 ``TransferSyntax`` field, and the structure that owns it starts 24 bytes
-earlier.  The NDR64 GUID is located as well: it appears in the
-``MIDL_SYNTAX_INFO`` records of multiple-transfer-syntax interfaces, so its
+earlier.  The NDR64 GUID is located as well.  It appears in the
+``MIDL_SYNTAX_INFO`` records of multiple-transfer-syntax interfaces (its
 offsets are reported at the module level as evidence that the image negotiates
-NDR64, not anchored to a single interface.
+NDR64), and it is the ``TransferSyntax`` of an NDR64-only interface (MIDL
+``/protocol ndr64``), so each NDR64 offset is also a candidate start; the
+walker's ``Length`` check rejects the occurrences that are not interface
+structures.
 
 The GUIDs are stored in the little-endian memory layout of a Windows ``GUID``
 (``Data1`` and ``Data2``/``Data3`` little-endian, ``Data4`` in order).
@@ -63,7 +66,9 @@ class NdrScan:
 
     ``candidate_starts`` are file offsets at which an ``RPC_SERVER_INTERFACE``
     may begin (each is an NDR32 GUID offset minus the fixed ``TransferSyntax``
-    field offset, dropped when that would fall before the file start).
+    field offset, dropped when that would fall before the file start);
+    ``ndr64_candidate_starts`` are the same for the NDR64 GUID offsets (an
+    NDR64-only interface).
     ``*_truncated`` is ``True`` when the match cap was hit and later matches
     were not recorded (the report then says "at least N").
     """
@@ -73,6 +78,7 @@ class NdrScan:
     candidate_starts: Tuple[int, ...]
     ndr32_truncated: bool
     ndr64_truncated: bool
+    ndr64_candidate_starts: Tuple[int, ...] = ()
 
     @property
     def ndr64_present(self) -> bool:
@@ -83,9 +89,11 @@ def scan(pe: PeImage) -> NdrScan:
     """Find the NDR32 and NDR64 GUIDs in ``pe`` and derive the candidate interface starts."""
     ndr32, trunc32 = pe.find_all(NDR32_PATTERN)
     ndr64, trunc64 = pe.find_all(NDR64_PATTERN)
-    starts: List[int] = []
-    for offset in ndr32:
-        start = offset - TRANSFER_SYNTAX_FIELD_OFFSET
-        if start >= 0:
-            starts.append(start)
-    return NdrScan(tuple(ndr32), tuple(ndr64), tuple(starts), trunc32, trunc64)
+    starts = _anchor(ndr32)
+    starts64 = _anchor(ndr64)
+    return NdrScan(tuple(ndr32), tuple(ndr64), tuple(starts), trunc32, trunc64, tuple(starts64))
+
+
+def _anchor(offsets: List[int]) -> List[int]:
+    """The structure starts implied by ``TransferSyntax`` GUID ``offsets`` (negative starts dropped)."""
+    return [offset - TRANSFER_SYNTAX_FIELD_OFFSET for offset in offsets if offset >= TRANSFER_SYNTAX_FIELD_OFFSET]

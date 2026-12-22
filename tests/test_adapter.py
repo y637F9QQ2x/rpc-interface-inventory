@@ -281,3 +281,42 @@ def test_store_summary_tolerates_store_failure(monkeypatch):
         def store_metadata(self, *_a, **_k):
             raise RuntimeError("no metadata")
     adapter.store_summary(_NoMeta(), {"format": adapter.METADATA_FORMAT, "version": 1})  # must not raise
+
+
+def test_store_summary_failure_is_logged_at_warn():
+    # Suite rule: a dropped write is reported at warn level, not debug.
+    class _NoMeta:
+        def store_metadata(self, *_a, **_k):
+            raise RuntimeError("no metadata")
+    adapter.store_summary(_NoMeta(), {"format": adapter.METADATA_FORMAT, "version": 1})
+    assert any(level == "warn" and "could not store the summary" in text for level, text, _log in bn.LOG)
+
+
+def test_client_interface_gets_a_client_label_and_comment():
+    spec = synthbin.InterfaceSpec(uuid="12345778-1234-abcd-ef00-0123456789ab", kind="client")
+    result = synthbin.build_file("x64", [spec])
+    pe = PeImage.parse(result.data)
+    bv = _loaded(result)
+    summary = adapter.annotate(bv, pe, inventory_records(result.data))
+    assert summary.symbols == 1 and summary.comments == 1
+    assert [sym.name for sym in bv._user_symbols.values()] == ["RPC_CLIENT_INTERFACE_12345778"]
+    comment = next(iter(bv.comments.values()))
+    assert "client interface structure" in comment and "unknown opnums" in comment
+
+
+def test_server_comment_is_unchanged_and_truncated_opnums_say_at_least():
+    import dataclasses
+
+    result = synthbin.simple_file("x64")
+    pe = PeImage.parse(result.data)
+    bv = _loaded(result)
+    record = inventory_records(result.data)[0]
+    adapter.annotate(bv, pe, [record])
+    comment = next(iter(bv.comments.values()))
+    assert comment == (f"{adapter.COMMENT_PREFIX} RPC interface {record.interface_uuid} v2.1, 4 opnums, "
+                       "flags 0x1000000")
+    assert [sym.name for sym in bv._user_symbols.values()] == ["RPC_SERVER_INTERFACE_12345678"]
+    clamped = dataclasses.replace(record, opnum_count=65536, opnum_count_truncated=True)
+    fresh = _loaded(result)
+    adapter.annotate(fresh, pe, [clamped])
+    assert "at least 65536 opnums" in next(iter(fresh.comments.values()))

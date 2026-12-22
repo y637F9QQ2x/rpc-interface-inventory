@@ -19,9 +19,9 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tupl
 
 import binaryninja as bn
 
-from .core.interface import InterfaceRecord
+from .core.interface import ROLE_CLIENT, InterfaceRecord
 from .core.pe import PeImage
-from .core.report import METADATA_FORMAT, METADATA_VERSION
+from .core.report import METADATA_FORMAT, METADATA_VERSION, count_phrase
 
 __all__ = [
     "COMMENT_PREFIX", "LOGGER_NAME", "METADATA_KEY", "MAX_FILE_BYTES", "AnnotateSummary", "annotate",
@@ -247,7 +247,8 @@ def annotate(bv, pe: PeImage, records: Sequence[InterfaceRecord],
 
 
 def _annotate_one(bv, address: int, record: InterfaceRecord, summary: AnnotateSummary) -> None:
-    name = f"RPC_SERVER_INTERFACE_{_short_uuid(record.interface_uuid)}"
+    kind = "RPC_CLIENT_INTERFACE" if record.role == ROLE_CLIENT else "RPC_SERVER_INTERFACE"
+    name = f"{kind}_{_short_uuid(record.interface_uuid)}"
     try:
         existing = bv.get_symbol_at(address)
         if existing is None:
@@ -255,9 +256,11 @@ def _annotate_one(bv, address: int, record: InterfaceRecord, summary: AnnotateSu
             summary.symbols += 1
     except Exception as exc:
         _error(summary, f"could not name {address:#x}: {exc}")
-    opnums = "unknown" if record.opnum_count is None else str(record.opnum_count)
+    opnums = count_phrase(record.opnum_count, record.opnum_count_truncated)
     comment = (f"{COMMENT_PREFIX} RPC interface {record.interface_uuid} v{record.interface_version}, "
                f"{opnums} opnums, flags {record.flags:#x}")
+    if record.role == ROLE_CLIENT:
+        comment += ", client interface structure"
     try:
         current = bv.get_comment_at(address) or ""
         if COMMENT_PREFIX not in current:
@@ -279,8 +282,8 @@ def _error(summary: AnnotateSummary, text: str) -> None:
 def store_summary(bv, summary: Dict[str, Any]) -> None:
     try:
         bv.store_metadata(METADATA_KEY, summary)
-    except Exception as exc:  # the stored summary is a convenience for scripts
-        log("debug", f"could not store the summary: {exc}")
+    except Exception as exc:  # the stored summary is a convenience for scripts, but a dropped write is reported
+        log("warn", f"could not store the summary: {exc}")
 
 
 def stored_summary(bv) -> Optional[Dict[str, Any]]:

@@ -1,11 +1,13 @@
 # RPC Interface Inventory
 
-Enumerates the RPC server interfaces (`RPC_SERVER_INTERFACE`) that a Windows PE
-file embeds, entirely offline from the file bytes: it scans for the NDR
-transfer-syntax GUID, validates and walks each interface structure, and records
-the identifying and dispatch fields as a JSON inventory. It reads neither
-symbols nor the running process, so it can run over a whole directory of DLLs
-as an enumerate-before-audit first pass.
+Enumerates the RPC interface structures that a Windows PE file embeds, the
+server interfaces (`RPC_SERVER_INTERFACE`) and the client interfaces
+(`RPC_CLIENT_INTERFACE`, which has the same layout), and labels each one by
+role, entirely offline from the file bytes: it scans for the NDR
+transfer-syntax GUIDs, validates and walks each interface structure, and
+records the identifying and dispatch fields as a JSON inventory. It reads
+neither symbols nor the running process, so it can run over a whole directory
+of DLLs as an enumerate-before-audit first pass.
 
 All commands are in the `Plugins > RPC Interface Inventory` menu; the settings
 are under `Settings > RPC Interface Inventory` (keys
@@ -14,37 +16,58 @@ Inventory` logger.
 
 ## Features
 
-- **Finding interfaces.** The classic MIDL server interface stores the DCE/NDR
+- **Finding interfaces.** The classic MIDL interface stores the DCE/NDR
   transfer syntax (`8a885d04-1ceb-11c9-9fe8-08002b104860`) in the
   `TransferSyntax` field of `RPC_SERVER_INTERFACE`, 24 bytes into the structure
-  on every architecture. Every occurrence of that GUID is treated as a
-  candidate `TransferSyntax` field; the structure 24 bytes before it is
-  accepted only when its `Length` equals the fixed size for the file's pointer
-  width (`0x44` for 32-bit, `0x60` for 64-bit). The NDR64 GUID
-  (`71710533-beba-4937-8319-b5dbef9ccc36`) is located too and reported as
+  on every architecture; an NDR64-only interface (MIDL `/protocol ndr64`)
+  stores the NDR64 GUID (`71710533-beba-4937-8319-b5dbef9ccc36`) there
+  instead. Every occurrence of either GUID is treated as a candidate
+  `TransferSyntax` field; the structure 24 bytes before it is accepted only
+  when its `Length` equals the fixed size for the file's pointer width (`0x44`
+  for 32-bit, `0x60` for 64-bit). The NDR64 occurrences are also counted as
   module-level evidence that the image negotiates NDR64.
+- **Client or server.** `RPC_CLIENT_INTERFACE` has the same size and field
+  offsets, so client structures pass the same check. Each record has a `role`:
+  `client` when the structure has no dispatch table (a server always has one),
+  `server` when its interpreter information has the `MIDL_SERVER_INFO` shape
+  (the second pointer leads to an array of code pointers), `client` when it
+  has the `MIDL_STUBLESS_PROXY_INFO` shape instead (a client with callbacks),
+  and `unknown` when the file does not tell. A client's interpreter
+  information is read with the `MIDL_STUBLESS_PROXY_INFO` layout, so the
+  server-only fields (`server_info_dispatch_rva`, the handler RVAs) stay empty
+  for it.
 - **Per-interface fields.** For each interface the inventory records the
   interface UUID and version, both transfer syntaxes and their versions, the
   `RPC_SERVER_INTERFACE.Flags`, the dispatch-table RVA and the opnum count from
   `RPC_DISPATCH_TABLE`, the `MIDL_SERVER_INFO` pointer, the per-opnum
   server-routine handler RVAs, and the `ProcFormatString` and `TypeFormatString`
-  RVAs reached through `MIDL_SERVER_INFO` and `MIDL_STUB_DESC`. Pointer chains
+  RVAs reached through `MIDL_SERVER_INFO` (or `MIDL_STUBLESS_PROXY_INFO`) and
+  `MIDL_STUB_DESC`. It also records the names of the known `Flags` bits
+  (`RPC_INTERFACE_HAS_PIPES`, `RPCFLG_HAS_MULTI_SYNTAXES`,
+  `RPCFLG_HAS_CALLBACK`; other bits stay visible in the hex value), the
+  `MIDL_SYNTAX_INFO` entries (each transfer syntax the interface supports, with
+  its proc and type format-string RVAs and, for NDR64, its `FmtStringOffset`
+  table RVA), and the static endpoints compiled into the structure
+  (`RpcProtseqEndpoint`, protocol sequence and endpoint strings). Pointer chains
   are followed only as far as they resolve to mapped file bytes; a field that
   does not resolve is left absent rather than guessed.
 - **Multi-architecture.** x86 (PE32, 32-bit pointers), x64 and ARM64 (PE32+,
   64-bit pointers) are read with the correct structure layout for each.
 - **JSON inventory.** The output is a module header (architecture, pointer
-  size, image base, NDR64 presence, warnings) and an `interfaces` array of one
-  record per interface, with RVAs as hex strings. It is designed to be produced
-  for one file at a time and collected across a directory.
+  size, image base, NDR64 presence, counts by role, warnings) and an
+  `interfaces` array of one record per interface, with RVAs as hex strings. It
+  is designed to be produced for one file at a time and collected across a
+  directory.
 - **View labels.** In Binary Ninja the interface structures can be named
   (`RPC_SERVER_INTERFACE_<first UUID group>`, for example
-  `RPC_SERVER_INTERFACE_12345778`) and commented in one undo step; the mapping
+  `RPC_SERVER_INTERFACE_12345778`, or `RPC_CLIENT_INTERFACE_<first UUID group>`
+  for a client structure) and commented in one undo step; the mapping
   from RVA to address is best-effort and an interface that cannot be mapped is
   left unlabelled rather than labelled at a wrong address.
 - **Bounded and safe.** The core uses only the Python standard library, bounds
   checks every read against the file, and caps the section table, the GUID
-  scan and the opnum count. Crafted input raises the plugin's own error or is
+  scan, the opnum count, the syntax entries and the static endpoints. Crafted
+  input raises the plugin's own error or is
   reported, never crashes or hangs; any cap that drops data is reported as "at
   least N".
 
@@ -59,8 +82,8 @@ It needs Binary Ninja build 10601 or later with Python 3 and no other packages.
 
 | Command | What it does |
 |---|---|
-| Plugins > RPC Interface Inventory > Inventory Interfaces | Enumerates the RPC server interfaces, shows a report and stores a summary; also names and comments the interface structures when the Annotate setting is on. |
-| Plugins > RPC Interface Inventory > Show Report (No Changes) | Lists the RPC server interfaces without changing the view. |
+| Plugins > RPC Interface Inventory > Inventory Interfaces | Enumerates the RPC interface structures (server and client), shows a report and stores a summary; also names and comments the interface structures when the Annotate setting is on. |
+| Plugins > RPC Interface Inventory > Show Report (No Changes) | Lists the RPC interface structures without changing the view. |
 | Plugins > RPC Interface Inventory > Export Inventory (JSON)... | Writes the full JSON inventory (module header and the per-interface records) to a file. |
 
 Notes:
@@ -72,7 +95,9 @@ Notes:
   only one `[rpc-inventory]` comment line is added per address.
 - The summary of a run is stored in the view metadata under
   `rpc_interface_inventory.state` (`format` is `rpc-interface-inventory-state`
-  and `version` is `2`; treat anything else as absent).
+  and `version` is `2`; treat anything else as absent). Each entry carries
+  `uuid`, `version`, `rva`, `opnums` (absent when unknown), `opnums_at_least`
+  and `role`.
 
 Settings:
 
@@ -101,12 +126,17 @@ itself, so a host can read the file and fan the analysis out over many files.
 
 ## Limitations
 
-- This reads the classic interpreted MIDL server layout. Interfaces compiled
+- This reads the classic interpreted MIDL layout. Interfaces compiled
   without the NDR interpreter (hand-written or `/Os` mixed-mode, non-stubless
   stubs) are still listed from the `RPC_SERVER_INTERFACE` fields, but their
   interpreter-derived
   fields (proc and type format strings, per-opnum handlers) are absent and a
-  note says so.
+  note says so. Such a structure with a dispatch table has role `unknown`,
+  because a server and a client with callbacks look the same there.
+- The role comes from the structure shapes described above. A client with
+  callbacks whose interpreter information has the `MIDL_SERVER_INFO` shape is
+  reported as a server. The report headline counts every listed structure;
+  the role line under it splits the count.
 - It does not decode the NDR format strings into method signatures or IDL; it
   records the RVAs so a deeper pass (or Binary Ninja) can decode them. It is a
   triage layer, not an IDL decompiler.
@@ -114,10 +144,14 @@ itself, so a host can read the file and fan the analysis out over many files.
   addresses goes from the RVA to its file offset and then through the view's
   own segment map, and leaves an interface unlabelled when no segment holds
   those file bytes.
-- Endpoints, the security callback and the protocol-sequence list are not read.
+- Only the static endpoints compiled into the interface structure are read;
+  endpoints a server registers at run time (`RpcServerUseProtseqEp` and
+  similar) and the security callback (a registration argument, not part of
+  the structure) are not in the file structures and are not reported.
+  Endpoint strings are read up to 256 bytes each, and non-printable bytes are
+  shown as `\xNN`.
 - ARM64 coverage follows the same PE32+ layout as x64; NDR64-only prevalence on
-  ARM64 images has not been measured, so NDR64 is reported only as GUID
-  presence.
+  ARM64 images has not been measured.
 
 ## Prior art
 
@@ -128,11 +162,11 @@ thanks to their authors.
 - [rpcpeek](https://github.com/totekuh/rpcpeek) by totekuh (MIT) is the closest:
   a static, offline command-line extractor of RPC interfaces from Windows PE
   binaries to JSON, with a batch directory scan, per-method handler RVA, proc
-  number, stack size, buffer sizes and parameter count. This plugin differs by
-  being a pure standard-library, dependency-free core with no external runtime
-  (so a host can call it per file over a whole directory), by covering x86, x64
-  and ARM64, and by recording the interface version, `RPC_SERVER_INTERFACE.Flags`,
-  the `MIDL_SERVER_INFO` pointer and the proc and type format-string RVAs.
+  number, stack size, buffer sizes and parameter count. This plugin records
+  the interface version, `RPC_SERVER_INTERFACE.Flags`, the `MIDL_SERVER_INFO`
+  pointer and the proc and type format-string RVAs, reads the x86, x64 and
+  ARM64 layouts, and runs on a pure standard-library core that a host can call
+  per file.
 - [NtObjectManager / NtApiDotNet](https://github.com/googleprojectzero/sandbox-attacksurface-analysis-tools)
   by James Forshaw (Google Project Zero; Apache-2.0) parses RPC servers offline
   with `Get-RpcServer`, a superset that decodes the full NDR, by loading the

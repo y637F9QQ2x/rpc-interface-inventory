@@ -21,7 +21,7 @@ from .core.errors import ParseError
 from .core.interface import walk_result
 from .core.ndr_scan import scan
 from .core.pe import PeImage
-from .core.report import build_inventory, markdown_report, metadata_summary, plaintext_report
+from .core.report import build_inventory, count_phrase, markdown_report, metadata_summary, plaintext_report
 
 __all__ = ["MENU", "SETTINGS_GROUP", "COMMANDS", "SETTINGS", "AnalyzeTask", "ExportTask", "register"]
 
@@ -229,7 +229,7 @@ class AnalyzeTask(_Task):
             adapter.store_summary(self.bv, metadata_summary(pe, ndr, records, interfaces_truncated=truncated))
         name = adapter.file_name(self.bv)
         if records:
-            adapter.log("info", f"{name}: {len(records)} RPC server interfaces ({pe.arch}).")
+            adapter.log("info", f"{name}: {count_phrase(len(records), truncated)} RPC server interfaces ({pe.arch}).")
         else:
             _notify(f"No RPC server interfaces were found in {name}.", level="warn")
         self._report(pe, ndr, records, warnings, applied=applied, truncated=truncated)
@@ -257,7 +257,8 @@ class ExportTask(_Task):
         except OSError as exc:
             _notify(f"Could not write {self.path}: {exc}", level="error")
             return
-        _notify(f"Wrote {len(records)} RPC interfaces of {adapter.file_name(self.bv)} to {self.path}.")
+        _notify(f"Wrote {count_phrase(len(records), truncated)} RPC interfaces of {adapter.file_name(self.bv)} "
+                f"to {self.path}.")
         self.completed = True
 
 

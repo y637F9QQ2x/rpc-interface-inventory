@@ -24,7 +24,7 @@ __all__ = [
 TOOL = "rpc-interface-inventory"
 #: Version of the JSON inventory shape: bump when a field is removed or changes meaning.  Keys that are only
 #: added (``role``, ``flag_names``, ``endpoint_count``, ``endpoints``, ``endpoints_at_least``, ``syntaxes``,
-#: ``syntaxes_at_least``, the header's ``role_counts``) keep it, so existing consumers read the same fields.
+#: ``syntaxes_at_least``, ``syntax_count``, the header's ``role_counts``) keep it, so existing consumers read the same fields.
 FORMAT = 1
 #: What the summary stored in a Binary Ninja view's metadata says it is, and its version.
 METADATA_FORMAT = "rpc-interface-inventory-state"
@@ -88,6 +88,7 @@ def record_to_dict(record: InterfaceRecord) -> Dict[str, Any]:
         "endpoints_at_least": record.endpoints_truncated,
         "syntaxes": [_syntax_to_dict(syntax) for syntax in record.syntaxes],
         "syntaxes_at_least": record.syntaxes_truncated,
+        "syntax_count": record.syntax_count,
     }
     return entry
 
@@ -157,7 +158,7 @@ def _syntax_name(syntax: SyntaxRecord) -> str:
 
 def _syntaxes_text(record: InterfaceRecord) -> str:
     if not record.syntaxes:
-        return "-"
+        return f"none read (declares {record.syntax_count})" if record.syntaxes_truncated else "-"
     text = ", ".join(_syntax_name(syntax) for syntax in record.syntaxes)
     return text + " (at least)" if record.syntaxes_truncated else text
 
@@ -168,10 +169,25 @@ def _endpoint_lines(records: Sequence[InterfaceRecord]) -> List[Tuple[InterfaceR
         for item in record.endpoints:
             lines.append((record, f"{item.protseq if item.protseq is not None else '?'} "
                                   f"{item.endpoint if item.endpoint is not None else '?'}"))
-        if record.endpoints_truncated:
+        declared_more = record.endpoint_count is not None and record.endpoint_count > len(record.endpoints)
+        if record.endpoints_truncated or declared_more:
             lines.append((record, f"(the interface declares {record.endpoint_count}; at least "
                                   f"{len(record.endpoints)} were read)"))
     return lines
+
+
+#: Most static-endpoint lines the Markdown and plain-text reports show; the JSON export has every endpoint read.
+MAX_REPORT_ENDPOINT_LINES = 256
+
+
+def _shown_endpoint_lines(records: Sequence[InterfaceRecord]) -> Tuple[List[Tuple[InterfaceRecord, str]], int]:
+    """The endpoint lines a report shows (at most :data:`MAX_REPORT_ENDPOINT_LINES`) and how many were left out."""
+    lines = _endpoint_lines(records)
+    return lines[:MAX_REPORT_ENDPOINT_LINES], max(0, len(lines) - MAX_REPORT_ENDPOINT_LINES)
+
+
+def _hidden_endpoints_text(hidden: int) -> str:
+    return f"and at least {hidden} more endpoint lines; see the JSON export for every endpoint read"
 
 
 def _summary_line(pe: PeImage, records: Sequence[InterfaceRecord], name: str, at_least: bool = False) -> str:
@@ -201,10 +217,12 @@ def markdown_report(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecord
                 f"{_md(_hex(record.type_format_string_rva) or '-')} | {_md(record.role)} | "
                 f"{_md(_syntaxes_text(record))} |")
         lines.append("")
-    endpoints = _endpoint_lines(records)
+    endpoints, hidden = _shown_endpoint_lines(records)
     if endpoints:
         lines += ["## Static endpoints", ""]
         lines += [f"- `{_md(record.interface_uuid)}`: {_md(text)}" for record, text in endpoints]
+        if hidden:
+            lines.append(f"- {_md(_hidden_endpoints_text(hidden))}")
         lines.append("")
     if warnings:
         lines += ["## Warnings", ""] + [f"- {_md(warning)}" for warning in warnings] + [""]
@@ -225,9 +243,11 @@ def plaintext_report(pe: PeImage, ndr: NdrScan, records: Sequence[InterfaceRecor
                      f"{_hex(record.rva) or '-'}  {_safe_name(record.section) or '-'}  "
                      f"opnums={_count_phrase(record.opnum_count, record.opnum_count_truncated)}  "
                      f"flags={_flags_text(record.flags)}  role={record.role}  syntaxes={_syntaxes_text(record)}")
-    endpoints = _endpoint_lines(records)
+    endpoints, hidden = _shown_endpoint_lines(records)
     if endpoints:
         lines += ["", "Static endpoints:"] + [f"  {record.interface_uuid}  {text}" for record, text in endpoints]
+        if hidden:
+            lines.append(f"  {_hidden_endpoints_text(hidden)}")
     if warnings:
         lines += ["", "Warnings:"] + [f"  {warning}" for warning in warnings]
     return "\n".join(lines) + "\n"

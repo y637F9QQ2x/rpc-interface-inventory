@@ -246,12 +246,24 @@ def annotate(bv, pe: PeImage, records: Sequence[InterfaceRecord],
     return summary
 
 
+def _own_names(record: InterfaceRecord) -> Tuple[str, ...]:
+    """Every label this plugin has ever given ``record``'s structure (server label in 1.0.x, either label now)."""
+    short = _short_uuid(record.interface_uuid)
+    return (f"RPC_SERVER_INTERFACE_{short}", f"RPC_CLIENT_INTERFACE_{short}")
+
+
 def _annotate_one(bv, address: int, record: InterfaceRecord, summary: AnnotateSummary) -> None:
     kind = "RPC_CLIENT_INTERFACE" if record.role == ROLE_CLIENT else "RPC_SERVER_INTERFACE"
     name = f"{kind}_{_short_uuid(record.interface_uuid)}"
     try:
         existing = bv.get_symbol_at(address)
         if existing is None:
+            bv.define_user_symbol(bn.Symbol(bn.SymbolType.DataSymbol, address, name))
+            summary.symbols += 1
+        elif getattr(existing, "name", None) != name and getattr(existing, "name", None) in _own_names(record):
+            #: A label this plugin gave earlier (e.g. the server label on a client structure); a user's own name
+            #: is never replaced.
+            bv.undefine_user_symbol(existing)
             bv.define_user_symbol(bn.Symbol(bn.SymbolType.DataSymbol, address, name))
             summary.symbols += 1
     except Exception as exc:
@@ -266,6 +278,13 @@ def _annotate_one(bv, address: int, record: InterfaceRecord, summary: AnnotateSu
         if COMMENT_PREFIX not in current:
             bv.set_comment_at(address, f"{current}\n{comment}" if current else comment)
             summary.comments += 1
+        else:
+            #: Replace this plugin's own earlier line (it starts with the prefix); other lines stay as they are.
+            lines = current.split("\n")
+            updated = [comment if line.startswith(COMMENT_PREFIX) else line for line in lines]
+            if updated != lines:
+                bv.set_comment_at(address, "\n".join(updated))
+                summary.comments += 1
     except Exception as exc:
         _error(summary, f"could not comment {address:#x}: {exc}")
 

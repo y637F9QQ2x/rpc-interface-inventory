@@ -320,3 +320,39 @@ def test_server_comment_is_unchanged_and_truncated_opnums_say_at_least():
     fresh = _loaded(result)
     adapter.annotate(fresh, pe, [clamped])
     assert "at least 65536 opnums" in next(iter(fresh.comments.values()))
+
+
+def _client_view():
+    spec = synthbin.InterfaceSpec(uuid="12345778-1234-abcd-ef00-0123456789ab", kind="client")
+    result = synthbin.build_file("x64", [spec])
+    pe = PeImage.parse(result.data)
+    bv = _loaded(result)
+    records = inventory_records(result.data)
+    return pe, bv, records, adapter.resolve_address(bv, pe, records[0].rva)
+
+
+def test_reannotating_replaces_the_labels_and_comment_an_earlier_version_gave():
+    # 1.0.1 labelled every structure RPC_SERVER_INTERFACE_<group> with the server comment; a client structure
+    # annotated again now gets the client label and comment, and a user's own comment line is kept.
+    pe, bv, records, address = _client_view()
+    bv.define_user_symbol(bn.Symbol(bn.SymbolType.DataSymbol, address, "RPC_SERVER_INTERFACE_12345778"))
+    old = (f"{adapter.COMMENT_PREFIX} RPC interface {records[0].interface_uuid} v{records[0].interface_version}, "
+           "unknown opnums, flags 0x0")
+    bv.set_comment_at(address, f"user note\n{old}")
+    summary = adapter.annotate(bv, pe, records)
+    assert summary.symbols == 1 and summary.comments == 1 and summary.errors == 0
+    assert bv.get_symbol_at(address).name == "RPC_CLIENT_INTERFACE_12345778"
+    lines = bv.get_comment_at(address).split("\n")
+    assert lines[0] == "user note" and len(lines) == 2
+    assert lines[1].startswith(adapter.COMMENT_PREFIX) and lines[1].endswith(", client interface structure")
+    # a further run changes nothing
+    again = adapter.annotate(bv, pe, records)
+    assert again.symbols == 0 and again.comments == 0
+
+
+def test_reannotating_keeps_a_user_chosen_label():
+    pe, bv, records, address = _client_view()
+    bv.define_user_symbol(bn.Symbol(bn.SymbolType.DataSymbol, address, "my_rpc_client"))
+    summary = adapter.annotate(bv, pe, records)
+    assert summary.symbols == 0
+    assert bv.get_symbol_at(address).name == "my_rpc_client"

@@ -278,7 +278,7 @@ def test_endpoint_array_that_does_not_resolve():
     spec = synthbin.InterfaceSpec(endpoint_count=3)
     _pe, (records, _warn) = _records(synthbin.build_file("x64", [spec]).data)
     record = records[0]
-    assert record.endpoint_count == 3 and record.endpoints == () and record.endpoints_truncated is False
+    assert record.endpoint_count == 3 and record.endpoints == () and record.endpoints_truncated is True
     assert any("endpoint array does not resolve" in note for note in record.notes)
 
 
@@ -329,7 +329,8 @@ def test_syntax_array_that_does_not_resolve_or_runs_off_the_file():
     data = bytearray(result.data)
     _pack_ptr(pe, data, info + 7 * 8, pe.image_base + 0x00F00000)
     _pe, (records, _warn) = _records(bytes(data))
-    assert records[0].syntaxes == () and records[0].syntaxes_truncated is False
+    assert records[0].syntaxes == () and records[0].syntaxes_truncated is True
+    assert records[0].syntax_count == 1
     assert any("MIDL_SYNTAX_INFO array pointer does not resolve" in note for note in records[0].notes)
     data2 = bytearray(result.data)
     _pack_ptr(pe, data2, info + 7 * 8, pe.image_base + _map_last_section_to_file_end(data2))

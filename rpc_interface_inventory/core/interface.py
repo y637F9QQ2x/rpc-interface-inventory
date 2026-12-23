@@ -60,8 +60,9 @@ FLAG_NAMES: Tuple[Tuple[int, str], ...] = (
 MAX_SYNTAXES = 16
 #: Most ``RPC_PROTSEQ_ENDPOINT`` entries read per interface; more is reported "at least N".
 MAX_ENDPOINTS = 256
-#: Most endpoints read across the whole image (bounds the work when many interfaces share one huge array).
-MAX_TOTAL_ENDPOINTS = 1 << 16
+#: Most endpoints read across the whole image (bounds the work and the JSON size when many interfaces share one
+#: huge array).  Real images declare a handful (a System32 sweep found 10 interfaces with static endpoints).
+MAX_TOTAL_ENDPOINTS = 4096
 #: Longest protocol-sequence or endpoint string read; a longer one is cut and a note says so.
 MAX_ENDPOINT_TEXT = 256
 
@@ -184,6 +185,8 @@ class InterfaceRecord:
     #: The ``MIDL_SYNTAX_INFO`` entries (at most :data:`MAX_SYNTAXES`); empty when the image has none.
     syntaxes: Tuple[SyntaxRecord, ...] = field(default=())
     syntaxes_truncated: bool = False
+    #: ``nCount`` as the interpreter information declares it (``None`` when the syntax information is not read).
+    syntax_count: Optional[int] = None
 
 
 class _HandlerBudget:
@@ -371,22 +374,24 @@ def _proxy_info(pe: PeImage, va: int) -> Dict[str, Optional[int]]:
 
 
 def _syntaxes(pe: PeImage, info_offset: int, slots: Tuple[int, int, int],
-              notes: List[str]) -> Tuple[Tuple[SyntaxRecord, ...], bool]:
+              notes: List[str]) -> Tuple[Tuple[SyntaxRecord, ...], bool, int]:
     """Read the ``MIDL_SYNTAX_INFO[nCount]`` array the interpreter information points at (bounded).
 
-    The second return value is ``True`` when fewer entries were read than
-    ``nCount`` declares (the cap :data:`MAX_SYNTAXES`, or an entry that runs
-    off the mapped bytes), so the record reports "at least N".
+    Returns ``(entries, truncated, declared nCount)``.  ``truncated`` is
+    ``True`` whenever fewer entries were read than ``nCount`` declares (the
+    cap :data:`MAX_SYNTAXES`, an entry that runs off the mapped bytes, or an
+    array pointer that does not resolve), so the record reports "at least N".
     """
     _transfer_slot, count_slot, array_slot = slots
     count = _slot(pe, info_offset, count_slot)
     array_va = _slot(pe, info_offset, array_slot)
     if not array_va or count <= 0:
-        return (), False
+        return (), False, count
     base = pe.va_to_offset(array_va)
     if base is None:
-        notes.append("the MIDL_SYNTAX_INFO array pointer does not resolve in this image")
-        return (), False
+        notes.append(f"the MIDL_SYNTAX_INFO array pointer does not resolve in this image; nCount declares {count} "
+                     "entries, so the syntax list has at least 0 entries")
+        return (), True, count
     size = _SYNTAX_INFO_SIZE[pe.pointer_size]
     pointers = _SYNTAX_INFO_POINTERS[pe.pointer_size]
     out: List[SyntaxRecord] = []
@@ -409,11 +414,11 @@ def _syntaxes(pe: PeImage, info_offset: int, slots: Tuple[int, int, int],
     if truncated:
         notes.append(f"nCount declares {count} MIDL_SYNTAX_INFO entries; {len(out)} were read, so the syntax "
                      f"list has at least {len(out)} entries")
-    return tuple(out), truncated
+    return tuple(out), truncated, count
 
 
 def _c_string(pe: PeImage, va: int) -> Tuple[Optional[str], bool]:
-    """The NUL-terminated ASCII string at ``va`` (non-printable bytes escaped), and whether it was cut short."""
+    """The NUL-terminated ASCII string at ``va`` (see :func:`_escape_text`), and whether it was cut short."""
     offset = pe.va_to_offset(va) if va else None
     if offset is None:
         return None, False
@@ -422,7 +427,30 @@ def _c_string(pe: PeImage, va: int) -> Tuple[Optional[str], bool]:
     end = raw.find(b"\x00")
     cut = end < 0
     text = raw if cut else raw[:end]
-    return "".join(chr(b) if 0x20 <= b < 0x7F else f"\\x{b:02x}" for b in text), cut
+    return _escape_text(text), cut
+
+
+_HEX_DIGITS = b"0123456789abcdefABCDEF"
+
+
+def _escape_text(raw: bytes) -> str:
+    """``raw`` as printable ASCII that decodes back to exactly ``raw``.
+
+    A non-printable byte becomes ``\\xNN``.  A backslash stays as it is
+    (so ``\\pipe\\name`` reads naturally) unless it is followed by ``x`` and
+    two hex digits, where it becomes ``\\x5c``; so every ``\\xNN`` in the
+    output stands for one byte and every other backslash is literal.
+    """
+    out: List[str] = []
+    for index, byte in enumerate(raw):
+        if byte == 0x5C and raw[index + 1:index + 2] == b"x" and len(raw) >= index + 4 \
+                and raw[index + 2] in _HEX_DIGITS and raw[index + 3] in _HEX_DIGITS:
+            out.append("\\x5c")
+        elif 0x20 <= byte < 0x7F:
+            out.append(chr(byte))
+        else:
+            out.append(f"\\x{byte:02x}")
+    return "".join(out)
 
 
 def _endpoints(pe: PeImage, start: int, budget: "_HandlerBudget",
@@ -439,7 +467,7 @@ def _endpoints(pe: PeImage, start: int, budget: "_HandlerBudget",
     base = pe.va_to_offset(array_va) if array_va else None
     if base is None:
         notes.append(f"RpcProtseqEndpointCount is {count} but the endpoint array does not resolve in this image")
-        return count, (), False
+        return count, (), True
     out: List[EndpointRecord] = []
     cut = False
     for index in range(min(count, MAX_ENDPOINTS)):
@@ -475,13 +503,14 @@ def _record(pe: PeImage, start: int, length: int, budget: "_HandlerBudget") -> I
     info: Dict[str, Optional[int]] = {}
     syntaxes: Tuple[SyntaxRecord, ...] = ()
     syntaxes_truncated = False
+    syntax_count: Optional[int] = None
     if interpreter_va:
         #: A client's interpreter information is a MIDL_STUBLESS_PROXY_INFO; a server's (and, as before, one of
         #: unknown role) is read as MIDL_SERVER_INFO.
         info = _proxy_info(pe, interpreter_va) if role == ROLE_CLIENT else _server_info(pe, interpreter_va)
         if info_offset is not None and role != ROLE_UNKNOWN:
             slots = _PROXY_SYNTAX_SLOTS if role == ROLE_CLIENT else _SERVER_SYNTAX_SLOTS
-            syntaxes, syntaxes_truncated = _syntaxes(pe, info_offset, slots, notes)
+            syntaxes, syntaxes_truncated, syntax_count = _syntaxes(pe, info_offset, slots, notes)
     handler_rvas: Tuple[Optional[int], ...] = ()
     handlers_truncated = False
     dispatch_array_va = info.get("dispatch_va") if info else None
@@ -529,6 +558,7 @@ def _record(pe: PeImage, start: int, length: int, budget: "_HandlerBudget") -> I
         endpoints_truncated=endpoints_truncated,
         syntaxes=syntaxes,
         syntaxes_truncated=syntaxes_truncated,
+        syntax_count=syntax_count,
     )
 
 

@@ -502,6 +502,11 @@ class BinaryView:
         self._user_symbols[sym.address] = sym
         self.mutations.append(("symbol", sym.address))
 
+    def undefine_user_symbol(self, sym: CoreSymbol) -> None:
+        if self._user_symbols.get(sym.address) is sym:
+            del self._user_symbols[sym.address]
+        self.mutations.append(("undefine", sym.address))
+
     def get_symbol_at(self, addr: int, namespace: Any = None) -> Optional[CoreSymbol]:
         return self._user_symbols.get(addr)
 

@@ -149,7 +149,10 @@ itself, so a host can read the file and fan the analysis out over many files.
   similar) and the security callback (a registration argument, not part of
   the structure) are not in the file structures and are not reported.
   Endpoint strings are read up to 256 bytes each, and non-printable bytes are
-  shown as `\xNN`.
+  shown as `\xNN`; a backslash that would otherwise read as such an escape is
+  shown as `\x5c`, so every `\xNN` stands for one byte. The Markdown and
+  plain-text reports show at most 256 endpoint lines; the JSON export has
+  every endpoint read.
 - ARM64 coverage follows the same PE32+ layout as x64; NDR64-only prevalence on
   ARM64 images has not been measured.
 

@@ -380,13 +380,17 @@ def _syntaxes(pe: PeImage, info_offset: int, slots: Tuple[int, int, int],
     Returns ``(entries, truncated, declared nCount)``.  ``truncated`` is
     ``True`` whenever fewer entries were read than ``nCount`` declares (the
     cap :data:`MAX_SYNTAXES`, an entry that runs off the mapped bytes, or an
-    array pointer that does not resolve), so the record reports "at least N".
+    array pointer that is NULL or does not resolve), so the record reports "at least N".
     """
     _transfer_slot, count_slot, array_slot = slots
     count = _slot(pe, info_offset, count_slot)
     array_va = _slot(pe, info_offset, array_slot)
-    if not array_va or count <= 0:
+    if count <= 0:
         return (), False, count
+    if not array_va:
+        notes.append(f"the MIDL_SYNTAX_INFO array pointer is NULL; nCount declares {count} entries, so the "
+                     "syntax list has at least 0 entries")
+        return (), True, count
     base = pe.va_to_offset(array_va)
     if base is None:
         notes.append(f"the MIDL_SYNTAX_INFO array pointer does not resolve in this image; nCount declares {count} "

@@ -180,7 +180,9 @@ class PeBuilder:
         stub_rva = self._stub_desc(type_rva)
         syntax_rva, syntax_entries = self._syntax_infos(spec.syntaxes or [])
         transfer_rva = self._syntax_id(spec.syntaxes[0]) if spec.syntaxes else None
-        count = len(spec.syntaxes) if spec.syntaxes else spec.opnum_count
+        # The classic layout (no MIDL_SYNTAX_INFO array) leaves pTransferSyntax, nCount and pSyntaxInfo zero,
+        # as MIDL emits it.
+        count = len(spec.syntaxes) if spec.syntaxes else 0
         # MIDL_SERVER_INFO: pStubDesc, DispatchTable, ProcString, FmtStringOffset, ThunkTable,
         # pTransferSyntax, nCount, pSyntaxInfo
         slots = [stub_rva, handler_array_rva, proc_rva, None, None, transfer_rva, None, syntax_rva]

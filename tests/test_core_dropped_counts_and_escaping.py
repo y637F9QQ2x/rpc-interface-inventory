@@ -47,6 +47,39 @@ def test_unresolved_syntax_array_is_flagged_at_least_and_keeps_the_declared_coun
     assert "none read (declares 2)" in md and "syntaxes=none read (declares 2)" in text
 
 
+def test_null_syntax_array_with_a_declared_count_is_flagged_at_least():
+    """A NULL pSyntaxInfo (slot 7 = 0) with nCount > 0 is reported like an unresolved pointer."""
+    spec = synthbin.InterfaceSpec(syntaxes=[NDR32_GUID, NDR64_GUID], flags=0x06000000)
+    result = synthbin.build_file("x64", [spec])
+    pe = PeImage.parse(result.data)
+    info = pe.rva_to_offset(result.placed[0].interpreter_rva)
+    data = bytearray(result.data)
+    struct.pack_into("<Q", data, info + 7 * 8, 0)
+    pe, ndr, records, warnings = _walk(bytes(data))
+    record = records[0]
+    assert record.syntaxes == ()
+    assert record.syntaxes_truncated is True and record.syntax_count == 2
+    assert any("pointer is NULL" in note and "declares 2" in note for note in record.notes)
+    entry = record_to_dict(record)
+    assert entry["syntaxes"] == [] and entry["syntaxes_at_least"] is True and entry["syntax_count"] == 2
+    md = markdown_report(pe, ndr, records, warnings, "T", "x.dll")
+    text = plaintext_report(pe, ndr, records, warnings, "T", "x.dll")
+    assert "none read (declares 2)" in md and "syntaxes=none read (declares 2)" in text
+
+
+def test_zero_syntax_count_with_a_null_array_is_not_flagged():
+    spec = synthbin.InterfaceSpec(syntaxes=[NDR32_GUID], flags=0x06000000)
+    result = synthbin.build_file("x64", [spec])
+    pe = PeImage.parse(result.data)
+    info = pe.rva_to_offset(result.placed[0].interpreter_rva)
+    data = bytearray(result.data)
+    struct.pack_into("<Q", data, info + 6 * 8, 0)
+    struct.pack_into("<Q", data, info + 7 * 8, 0)
+    _pe, _ndr, records, _warnings = _walk(bytes(data))
+    assert records[0].syntaxes == () and records[0].syntaxes_truncated is False
+    assert records[0].syntax_count == 0
+
+
 def test_syntax_count_is_exported_when_read_and_null_when_not_read():
     specs = [synthbin.InterfaceSpec(uuid="11111111-1111-1111-1111-111111111111", syntaxes=[NDR32_GUID]),
              synthbin.InterfaceSpec(uuid="33333333-3333-3333-3333-333333333333", with_interpreter=False)]

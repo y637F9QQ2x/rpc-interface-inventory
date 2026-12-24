@@ -104,7 +104,7 @@ def find_all(data, needle: bytes, limit: int = MAX_SCAN_HITS) -> Tuple[List[int]
     straddles a window boundary is still found whole) and collects every hit in
     that window before advancing.  Total copying is therefore ``O(len(data))``
     regardless of how many matches the buffer holds: a buffer densely packed
-    with ``needle`` can no longer force a fresh whole-window copy per hit.
+    with ``needle`` does not cause a whole-window copy per hit.
     """
     if not needle:
         raise ValueError("the search pattern must not be empty")
@@ -236,7 +236,7 @@ class PeImage:
         self._offset_index = _range_index(sections, lambda s: s.raw_pointer, lambda s: s.file_size)
         self._rva_mapped_index = _range_index(sections, lambda s: s.virtual_address, lambda s: s.mapped_size)
 
-    # ------------------------------------------------------------------ parsing
+    # Parsing
 
     @classmethod
     def parse(cls, raw: bytes) -> "PeImage":
@@ -299,7 +299,7 @@ class PeImage:
             sections.append(Section(name, vsize, va, raw_size, raw_ptr, chars))
         return tuple(sections), truncated
 
-    # ------------------------------------------------------------------ address maps
+    # Address maps
 
     @property
     def size(self) -> int:
@@ -346,7 +346,7 @@ class PeImage:
         """The section whose mapped range contains ``rva`` (headers and gaps give ``None``)."""
         return _index_lookup(self._rva_mapped_index, rva)
 
-    # ------------------------------------------------------------------ bounded reads
+    # Bounded reads
 
     def read(self, offset: int, length: int) -> bytes:
         """``length`` bytes at file ``offset``; raises :class:`ParseError` unless all lie in the file."""
@@ -380,7 +380,7 @@ class PeImage:
     def _oob(offset: int) -> int:
         raise ParseError("integer read is outside the file", offset)
 
-    # ------------------------------------------------------------------ scanning
+    # Scanning
 
     def find_all(self, needle: bytes, limit: int = MAX_SCAN_HITS) -> Tuple[List[int], bool]:
         """Every file offset of ``needle`` and whether the cap ``limit`` was reached (see :func:`find_all`)."""

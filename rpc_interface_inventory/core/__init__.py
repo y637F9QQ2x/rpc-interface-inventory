@@ -1,7 +1,7 @@
 """Pure-Python RPC interface inventory: parse a PE file's bytes and enumerate its RPC server interfaces.
 
 The public entry point is :func:`inventory`, which takes the raw bytes of one
-PE file (the orchestrator reads the file; the core never touches the file
+PE file (the caller reads the file; the core never touches the file
 system) and returns the JSON-compatible inventory described in
 :mod:`.report`.  Everything here is standard library only, bounds-checked and
 bounded, and raises :class:`~.errors.ParseError` for input that is not a PE

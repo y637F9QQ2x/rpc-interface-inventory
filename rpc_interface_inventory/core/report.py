@@ -1,6 +1,6 @@
 """Turning the recovered interfaces into the JSON inventory and the Markdown / plain-text reports.
 
-The JSON inventory is the orchestrator-facing output: a module header (format,
+The JSON inventory is the machine-readable output: a module header (format,
 architecture, pointer size, image base, NDR64 presence, warnings) and an
 ``interfaces`` array of one record per ``RPC_SERVER_INTERFACE`` (or
 same-layout ``RPC_CLIENT_INTERFACE``, told apart by the record's ``role``).

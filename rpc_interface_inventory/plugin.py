@@ -84,7 +84,7 @@ def _title(bv) -> str:
     return f"{MENU}: {adapter.file_name(bv)}"
 
 
-# --------------------------------------------------------------------------- background task
+# Background task
 
 
 def _view_key(bv) -> object:
@@ -262,7 +262,7 @@ class ExportTask(_Task):
         self.completed = True
 
 
-# --------------------------------------------------------------------------- commands
+# Commands
 
 
 def _safe(action: Callable) -> Callable:

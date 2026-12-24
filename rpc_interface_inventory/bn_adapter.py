@@ -38,7 +38,7 @@ MAX_FILE_BYTES = 1 << 28
 MAX_LOGGED_ERRORS = 20
 
 
-# --------------------------------------------------------------------------- logging / UI
+# Logging and UI
 
 
 def log(level: str, message: str) -> None:
@@ -72,7 +72,7 @@ def show_report(bv, title: str, markdown: str, plaintext: str) -> None:
         bn.show_markdown_report(title, markdown, plaintext)
 
 
-# --------------------------------------------------------------------------- view -> core input
+# Reading the view for the core
 
 
 def _leaf(raw: object) -> str:
@@ -125,7 +125,7 @@ def read_file(bv, max_bytes: int = MAX_FILE_BYTES) -> Tuple[Optional[bytes], boo
     return bytes(data or b""), truncated
 
 
-# --------------------------------------------------------------------------- results -> view
+# Writing results to the view
 
 
 def resolve_address(bv, pe: PeImage, rva: int) -> Optional[int]:
@@ -295,7 +295,7 @@ def _error(summary: AnnotateSummary, text: str) -> None:
         log("warn", text)
 
 
-# --------------------------------------------------------------------------- stored summary
+# Stored summary
 
 
 def store_summary(bv, summary: Dict[str, Any]) -> None:

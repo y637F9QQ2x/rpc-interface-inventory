@@ -121,8 +121,8 @@ def test_resolve_address_none_when_unmapped_or_bad_view():
 
 
 def test_resolve_address_rebased_view_covering_the_preferred_base_uses_the_view_base():
-    # B-B3: a view rebased just below the preferred base, large enough that image_base + rva still lies inside
-    # it.  The old code accepted image_base + rva (unrelated bytes); the segment map gives the real address.
+    # A view rebased just below the preferred base, large enough that image_base + rva still lies inside
+    # it. There image_base + rva points at unrelated bytes; the segment map gives the real address.
     result = synthbin.simple_file("x64")
     pe = PeImage.parse(result.data)
     rva = result.placed[0].interface_rva
@@ -136,7 +136,7 @@ def test_resolve_address_rebased_view_covering_the_preferred_base_uses_the_view_
 
 
 def test_resolve_address_on_the_raw_view_is_the_file_offset_not_the_rva():
-    # B-B3: on the Raw view (start 0, file offset == address) an RVA is not an address; the record is labelled
+    # On the Raw view (start 0, file offset == address) an RVA is not an address; the record is labelled
     # at its file offset, where the bytes are in that view.
     result = synthbin.simple_file("x64")
     pe = PeImage.parse(result.data)
@@ -175,7 +175,7 @@ def test_resolve_address_none_without_a_segment_map_or_on_mapper_failure():
 
 
 def test_read_file_reports_truncation():
-    # B-B4: the cap is returned in structured form, not only logged.
+    # The cap is returned in structured form, not only logged.
     result = synthbin.simple_file("x64")
     bv = _loaded(result)
     data, truncated = adapter.read_file(bv, max_bytes=16)
@@ -187,7 +187,7 @@ def test_read_file_reports_truncation():
 
 
 def test_annotate_cancelled_rolls_back():
-    # B-B1: a cancel during annotation rolls the undo group back and says so.
+    # A cancel during annotation rolls the undo group back and says so.
     specs = [synthbin.InterfaceSpec(uuid=f"{n:08x}-1111-1111-1111-111111111111", opnum_count=1)
              for n in range(3)]
     result = synthbin.build_file("x64", specs)

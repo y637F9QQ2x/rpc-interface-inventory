@@ -315,7 +315,7 @@ def test_directory_count_clamped():
 
 
 def test_find_bytes_empty_needle_honours_start():
-    # A-A5: the same result as bytes.find for an empty needle at any start.
+    # The same result as bytes.find for an empty needle at any start.
     for start in (-5, -1, 0, 1, 2, 3, 4, 5):
         assert find_bytes(b"abc", b"", start=start) == b"abc".find(b"", start), start
         assert find_bytes(memoryview(b"abc"), b"", start=start) == b"abc".find(b"", start), start
@@ -323,7 +323,7 @@ def test_find_bytes_empty_needle_honours_start():
 
 
 def test_rva_maps_through_sections_before_the_header_range():
-    # A-A4: a section that starts inside the declared header range wins over the header identity mapping.
+    # A section that starts inside the declared header range wins over the header identity mapping.
     section = Section(".text", 0x800, 0x1000, 0x800, 0x400, 0)
     pe = PeImage(memoryview(bytes(0x2000)), 0x8664, 8, 0x180000000, 0x1000, (section,), (), False)
     assert pe.offset_to_rva(0x600) == 0x1200

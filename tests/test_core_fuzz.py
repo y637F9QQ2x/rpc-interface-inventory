@@ -20,7 +20,7 @@ from rpc_interface_inventory.core.errors import ParseError
 from rpc_interface_inventory.core.ndr_scan import guid_bytes
 from rpc_interface_inventory.core.pe import PeImage, find_all, find_bytes
 
-#: Mutations per seed parser (>= 2000 across the seeds, as the engineering rules require).
+#: Mutations per seed parser (>= 2000 across the seeds).
 MUTATIONS = 2600
 _SEEDS = [synthbin.simple_file(arch).data for arch in ("x86", "x64", "arm64")]
 _SEEDS.append(synthbin.build_file("x64", ndr64=True).data)

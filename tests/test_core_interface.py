@@ -242,7 +242,7 @@ def test_walk_reports_cap_warnings():
 
 
 def test_handlers_truncated_when_opnum_count_clamped_with_readable_array(monkeypatch):
-    # A-A2: DispatchTableCount above MAX_OPNUMS with every clamped slot readable must still flag the handler
+    # DispatchTableCount above MAX_OPNUMS with every clamped slot readable must still flag the handler
     # list "at least N" (the slots past the cap were dropped).
     monkeypatch.setattr(iface, "MAX_OPNUMS", 2)
     spec = synthbin.InterfaceSpec(opnum_count=3)
@@ -259,7 +259,7 @@ def test_handlers_not_truncated_when_count_fits():
 
 
 def test_walk_result_carries_the_interface_cap_flag(monkeypatch):
-    # A-A1: the cap flag is structured, not only a warning string; walk() keeps its two-value shape.
+    # The cap flag is structured, not only a warning string; walk() keeps its two-value shape.
     monkeypatch.setattr(iface, "MAX_INTERFACES", 2)
     specs = [synthbin.InterfaceSpec(uuid=f"{n:08x}-1111-1111-1111-111111111111", opnum_count=1)
              for n in range(5)]
@@ -273,7 +273,7 @@ def test_walk_result_carries_the_interface_cap_flag(monkeypatch):
 
 
 def test_no_interpreter_note_uses_the_midl_terms():
-    # D-D3: an absent InterpreterInfo means hand-written or /Os (mixed-mode, non-stubless) stubs.
+    # An absent InterpreterInfo means hand-written or /Os (mixed-mode, non-stubless) stubs.
     spec = synthbin.InterfaceSpec(with_interpreter=False, opnum_count=1)
     _pe, (records, _warn) = _analyze(synthbin.build_file("x64", [spec]).data)
     note = next(note for note in records[0].notes if "no interpreter" in note)
@@ -281,7 +281,7 @@ def test_no_interpreter_note_uses_the_midl_terms():
 
 
 def test_oversized_size_of_headers_does_not_override_the_section_map():
-    # A-A4: SizeOfHeaders larger than the first section's PointerToRawData (legal for the loader) must not
+    # SizeOfHeaders larger than the first section's PointerToRawData (legal for the loader) must not
     # turn section bytes into header identity mappings.
     result = synthbin.simple_file("x64")
     pe = PeImage.parse(result.data)

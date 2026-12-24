@@ -143,7 +143,7 @@ def test_counts_helper():
 
 
 def test_interface_count_at_least_in_json_and_headlines():
-    # A-A1: a capped walk shows "at least N" in the JSON flag and both report headlines.
+    # A capped walk shows "at least N" in the JSON flag and both report headlines.
     pe, ndr, records, warnings = _parts()
     inv = build_inventory(pe, ndr, records, warnings)
     assert inv["interface_count_at_least"] is False
@@ -168,7 +168,7 @@ def test_inventory_entry_point_sets_the_cap_flag(monkeypatch):
 
 
 def test_metadata_summary_walk_cap_and_opnum_flags():
-    # A-A1 / A-A3: the walk cap ORs into interfaces_truncated; an unknown opnum count is omitted (never 0) and a
+    # The walk cap ORs into interfaces_truncated; an unknown opnum count is omitted (never 0) and a
     # clamped count carries opnums_at_least.
     import dataclasses
 

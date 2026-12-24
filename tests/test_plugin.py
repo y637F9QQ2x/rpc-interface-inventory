@@ -125,7 +125,7 @@ def test_parse_uses_pointer_size(tmp_path):
 
 
 def test_show_report_does_not_store_metadata():
-    # D-D1: Show Report (No Changes) must not write the run summary into the view metadata either.
+    # Show Report (No Changes) must not write the run summary into the view metadata either.
     bv = _views(synthbin.simple_file("x64"))
     task = plugin.show_report_command(bv)
     assert task is not None and task.completed is True
@@ -151,7 +151,7 @@ class _CancelAfter:
 
 @pytest.mark.parametrize("polls", [0, 1, 2, 3])
 def test_cancel_during_analysis_stops_before_any_change(monkeypatch, polls):
-    # B-B1: Cancel is polled between read, parse, scan and walk; a cancelled run changes nothing and reports
+    # Cancel is polled between read, parse, scan and walk; a cancelled run changes nothing and reports
     # nothing.
     monkeypatch.setattr(plugin.AnalyzeTask, "cancelled", _CancelAfter(polls), raising=False)
     bv = _views(synthbin.simple_file("x64"))
@@ -165,7 +165,7 @@ def test_cancel_during_analysis_stops_before_any_change(monkeypatch, polls):
 
 
 def test_cancel_during_annotation_rolls_back_and_skips_the_summary(monkeypatch):
-    # B-B1: after the 4 analysis polls and the pre-annotate poll, the cancel arrives inside annotate.
+    # After the 4 analysis polls and the pre-annotate poll, the cancel arrives inside annotate.
     monkeypatch.setattr(plugin.AnalyzeTask, "cancelled", _CancelAfter(5), raising=False)
     bv = _views(synthbin.simple_file("x64"))
     task = plugin.inventory_interfaces(bv)
@@ -187,7 +187,7 @@ def test_cancel_before_export_write_writes_nothing(monkeypatch, tmp_path):
 
 
 def test_rolled_back_annotation_is_not_reported_as_applied(monkeypatch):
-    # B-B2: a failed, rolled-back annotation says no changes were kept, and the errors are counted.
+    # A failed, rolled-back annotation says no changes were kept, and the errors are counted.
     from rpc_interface_inventory import bn_adapter
 
     def boom(_bv, _pe, _rva):
@@ -203,7 +203,7 @@ def test_rolled_back_annotation_is_not_reported_as_applied(monkeypatch):
 
 
 def test_per_record_errors_are_reported(monkeypatch):
-    # B-B2: per-record failures (summary.errors) appear in the report.
+    # Per-record failures (summary.errors) appear in the report.
     bv = _views(synthbin.simple_file("x64"))
 
     def refuse(_symbol):
@@ -216,7 +216,7 @@ def test_per_record_errors_are_reported(monkeypatch):
 
 
 def test_file_size_cap_is_reported_in_the_export_and_report(monkeypatch, tmp_path):
-    # B-B4: the file-size cap reaches the warnings, the JSON count flag and the report headline.
+    # The file-size cap reaches the warnings, the JSON count flag and the report headline.
     from rpc_interface_inventory import bn_adapter
 
     result = synthbin.simple_file("x64")
@@ -235,7 +235,7 @@ def test_file_size_cap_is_reported_in_the_export_and_report(monkeypatch, tmp_pat
 
 
 def test_interface_cap_reaches_export_and_stored_summary(monkeypatch, tmp_path):
-    # A-A1: the walk's interface cap is a structured flag in the export, the headline and the metadata.
+    # The walk's interface cap is a structured flag in the export, the headline and the metadata.
     from rpc_interface_inventory.core import interface as iface
 
     monkeypatch.setattr(iface, "MAX_INTERFACES", 2)

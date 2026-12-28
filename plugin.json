@@ -7,7 +7,7 @@
   "api": [
     "python3"
   ],
-  "description": "List RPC server interfaces in PE files",
+  "description": "List RPC interface structures in PE files",
   "longdescription": "Enumerates the RPC interface structures embedded in a Windows PE file by scanning for the NDR transfer-syntax GUIDs and walking the structures they anchor. Server and client structures share the RPC_SERVER_INTERFACE layout, and each is labelled by role. Only the file bytes are read (no symbols, no execution).\n\n## Features\n\n- Finds RPC_SERVER_INTERFACE and RPC_CLIENT_INTERFACE structures by locating the NDR32 or NDR64 transfer-syntax GUID and checking the structure Length against the file's pointer width (x86, x64 and ARM64).\n- Labels each structure as server, client or unknown from its dispatch table and interpreter information.\n- Records per interface: UUID and version, transfer syntaxes, Flags (with the known bits named), dispatch-table RVA, opnum count, per-opnum handler RVAs, the interpreter information pointer, the ProcFormatString and TypeFormatString RVAs, the MIDL_SYNTAX_INFO entries and the static endpoints.\n- Reports NDR64 presence, writes a JSON inventory, and optionally names and comments each interface structure in the view.\n- The core uses only the Python standard library, bounds-checks every read and caps its work; a script can call it once per file.\n\n## Usage\n\nThe commands are in `Plugins > RPC Interface Inventory`: Inventory Interfaces, Show Report (No Changes) and Export Inventory (JSON)...\n\nSettings are under `Settings > RPC Interface Inventory`.",
   "license": {
     "name": "MIT",

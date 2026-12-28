@@ -46,8 +46,12 @@ the hex value), the `MIDL_SYNTAX_INFO` entries (each transfer syntax the
 interface supports, with its proc and type format-string RVAs and, for NDR64,
 its `FmtStringOffset` table RVA), and the static endpoints compiled into the
 structure (`RpcProtseqEndpoint`, protocol sequence and endpoint strings).
-Pointer chains are followed only as far as they resolve to mapped file bytes;
-a field that does not resolve is left absent rather than guessed.
+Pointer chains are followed only as far as they resolve to mapped file bytes,
+and a record that cannot follow its interpreter information says so in a note.
+The raw pointer fields of the structure itself (for example the dispatch-table
+and interpreter-information RVAs) are printed as read, converted against the
+scanned file's own image base, even when they fall outside that image (see
+Limitations for the embedded-image case).
 
 x86 files (PE32, 32-bit pointers) and x64 and ARM64 files (PE32+, 64-bit
 pointers) are each read with their own structure layout.
@@ -158,8 +162,17 @@ files of a directory can call it once per file.
   shown as `\x5c`, so every `\xNN` stands for one byte. The Markdown and
   plain-text reports show at most 256 endpoint lines; the JSON export has
   every endpoint read.
+- A candidate structure is accepted from the GUID and `Length` check alone; the
+  scan does not check that the structure belongs to the scanned image. A PE
+  file that carries other PE images as data (measured on a file with images
+  embedded in its resources) can therefore yield records for the embedded
+  images' interfaces, usually with role `unknown` or `client` and with RVA
+  fields that lie beyond the outer file's `SizeOfImage`. Treat a record whose
+  RVAs fall outside the image as belonging to embedded data.
 - ARM64 coverage follows the same PE32+ layout as x64; NDR64-only prevalence on
-  ARM64 images has not been measured.
+  ARM64 images has not been measured. The checks on real Windows files were run
+  on x64 images (plus x86 files without interfaces); the x86 and ARM64 interface
+  layouts are covered by the synthetic test files only.
 
 ## Prior art
 

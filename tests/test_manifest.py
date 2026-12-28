@@ -91,7 +91,7 @@ def test_name_and_description(manifest):
     name = manifest["name"]
     assert name == NAME and 1 <= len(name) <= 64
     assert not [word for word in FORBIDDEN_NAME_WORDS if word in name.lower()]
-    assert manifest["description"] == "List RPC server interfaces in PE files"
+    assert manifest["description"] == "List RPC interface structures in PE files"
     assert 0 < len(manifest["description"]) <= 50 and "\n" not in manifest["description"]
 
 
